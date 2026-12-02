@@ -14,6 +14,7 @@ import {
   Radio,
   Maximize2,
 } from 'lucide-react';
+import { getOrCreateClientId, getOrCreateOwnerToken } from './platform/shared';
 
 export interface SongItem {
   id: string;
@@ -90,8 +91,12 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
   const [activeTab, setActiveTab] = useState<'deck' | 'playlist'>('deck');
   const [isMiniDismissed, setIsMiniDismissed] = useState(false);
   const [usingSynth, setUsingSynth] = useState(false);
+  const [loudBoost, setLoudBoost] = useState(true);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const boostCtxRef = useRef<AudioContext | null>(null);
+  const boostGainRef = useRef<GainNode | null>(null);
+  const boostConnectedRef = useRef(false);
   const synthTimerRef = useRef<number | null>(null);
   const synthAudioCtxRef = useRef<AudioContext | null>(null);
 
@@ -107,7 +112,9 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
 
   // Fetch playlist from server on mount & whenever Music Deck opens
   const fetchPlaylist = () => {
-    fetch('/api/music/playlist')
+    const cid = encodeURIComponent(getOrCreateClientId());
+    const ot = encodeURIComponent(getOrCreateOwnerToken());
+    fetch(`/api/music/playlist?clientId=${cid}&ownerToken=${ot}`)
       .then((res) => res.json())
       .then((data) => {
         if (data?.ok && Array.isArray(data.playlist)) {
@@ -210,6 +217,52 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
     }
   };
 
+  const isLocalTrack = Boolean(currentSong.audioUrl && currentSong.audioUrl.startsWith('/'));
+
+  const ensureWebAudioBoost = () => {
+    const audio = audioRef.current;
+    if (!audio || !isLocalTrack) return;
+    try {
+      if (!boostConnectedRef.current) {
+        const Ctx = window.AudioContext || (window as any).webkitAudioContext;
+        if (Ctx) {
+          const ctx = new Ctx();
+          const source = ctx.createMediaElementSource(audio);
+          const gainNode = ctx.createGain();
+          gainNode.gain.value = loudBoost ? 2.2 : 1.0;
+          source.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          boostCtxRef.current = ctx;
+          boostGainRef.current = gainNode;
+          boostConnectedRef.current = true;
+        }
+      }
+      if (boostCtxRef.current?.state === 'suspended') {
+        void boostCtxRef.current.resume().catch(() => {});
+      }
+      if (boostGainRef.current) {
+        boostGainRef.current.gain.value = loudBoost ? 2.2 : 1.0;
+      }
+    } catch {
+      // Fallback to native HTMLAudioElement volume
+    }
+  };
+
+  useEffect(() => {
+    boostConnectedRef.current = false;
+    boostGainRef.current = null;
+    if (boostCtxRef.current) {
+      void boostCtxRef.current.close().catch(() => {});
+      boostCtxRef.current = null;
+    }
+  }, [isLocalTrack]);
+
+  useEffect(() => {
+    if (boostGainRef.current) {
+      boostGainRef.current.gain.value = loudBoost ? 2.2 : 1.0;
+    }
+  }, [loudBoost]);
+
   const togglePlay = () => {
     if (!currentSong.audioUrl) return;
     if (isPlaying) {
@@ -217,6 +270,7 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
       stopCyberSynth();
       setIsPlaying(false);
     } else {
+      ensureWebAudioBoost();
       setIsPlaying(true);
       setIsMiniDismissed(false);
       if (audioRef.current) {
@@ -295,6 +349,7 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
           PERSISTENT GLOBAL AUDIO TAG (Always mounted so song NEVER stops on close)
          ========================================================================= */}
       <audio
+        key={isLocalTrack ? 'local-boosted-audio' : 'remote-audio'}
         ref={audioRef}
         src={currentSong.audioUrl ? currentSong.audioUrl : undefined}
         preload="auto"
@@ -641,7 +696,7 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
                   </button>
                 </div>
 
-                {/* Volume Slider & Mute Toggle */}
+                {/* Volume Slider, Mute Toggle & 200% Call Speaker Boost */}
                 <div className="w-full flex items-center gap-2 px-2 pt-1">
                   <button
                     type="button"
@@ -664,6 +719,18 @@ export const CyberMusicPlayer: React.FC<CyberMusicPlayerProps> = ({
                     className="w-full h-1 bg-slate-800 rounded-lg appearance-none cursor-pointer"
                     style={{ accentColor }}
                   />
+                  <button
+                    type="button"
+                    onClick={() => setLoudBoost((v) => !v)}
+                    title="220% Loud Call Speaker Boost (Local audio)"
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold border transition-all cursor-pointer flex-shrink-0 ${
+                      loudBoost
+                        ? 'text-white border-rose-500 bg-rose-500/25'
+                        : 'text-slate-400 border-slate-700 bg-slate-900'
+                    }`}
+                  >
+                    {loudBoost ? '🔊 2X' : '1X'}
+                  </button>
                 </div>
               </div>
             )}

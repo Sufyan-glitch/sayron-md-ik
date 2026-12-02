@@ -52,23 +52,22 @@ function escapeXml(str: string): string {
 }
 
 const ROMAN_URDU_WORDS_RE =
-  /\b(salam|assalam|asalam|aoa|walaikum|walikum|kya|kia|kaise|kesy|kese|kaisa|kaisi|hain|hai|h|ho|hoon|hun|nahi|nhi|na|kar|kr|kro|karo|karna|karni|karne|krna|krni|krne|krdo|kardo|rha|rhi|rahe|raha|rahi|bhai|yar|yaar|janab|shukriya|theek|thik|acha|achha|boht|bohat|bahut|bhot|mera|meri|mere|tera|teri|tere|aap|ap|apka|apki|apke|tum|tumhara|hum|hm|sab|sb|koch|kuch|kch|kidhar|kahan|kab|kyu|kyun|jaan|jaani|pyar|dil|zindagi|waqt|aaj|kal|abhi|phir|lekin|magar|agar|toh|bhi|mein|par|wala|wali|wale|dekh|dekho|sun|suno|bata|batao|bolo|jao|aao|dost|larki|ladki|larka|ladka|awaz|awaaz|samj|samajh|lagta|lagti|chahiye|chaiye|atee|aati|jata|jati|gaya|gayi|gai|hoga|hogi|allah|khuda|inshallah|mashallah|subhanallah|alhamdulillah|meherbani|zaroor|bilkul|pata|pta|matlab|baat|kaam|ghar|paani|khana|khairiyat|pagal|sona|gussa|naraz|khush|milte|sunao|likhna|likho|esa|aisa|jasa|jaisa|kisi|koii|koi|ane|anee|aane|wali|cheez)\b/i;
+  /\b(salam|assalam|asalam|aoa|walaikum|walikum|kya|kia|kaise|kesy|kese|kesi|kaisa|kaisi|hain|hai|hn|ho|hoon|hun|hu|nahi|nhi|nai|na|kar|kr|kro|karo|karna|karni|karne|krna|krni|krne|krdo|kardo|rha|rhi|rahe|raha|rahi|rhy|bhai|yar|yaar|janab|shukriya|theek|thik|acha|achha|achi|achhi|boht|bohat|bahut|bhot|mera|meri|mere|mery|tera|teri|tere|tery|aap|ap|apka|apki|apke|aapka|aapki|aapke|tum|tumhara|tumhari|hum|hm|ham|hmara|hamara|sab|sb|koch|kuch|kch|kidhar|kahan|kaha|kab|kb|kyu|kyun|q|jaan|jaani|janeman|pyar|pyari|pyara|dil|zindagi|waqt|aaj|aj|kal|kl|abhi|abi|phir|phr|lekin|magar|agar|toh|to|bhi|bi|mein|main|me|ma|par|pr|sy|se|ko|ka|ki|ke|wala|wali|wale|dekh|dekho|dekhna|sun|suno|bata|batao|bolo|bolna|jao|jana|aao|ana|dost|larki|ladki|larka|ladka|awaz|awaaz|samj|samajh|lagta|lagti|chahiye|chaiye|chahye|atee|aati|jata|jati|gaya|gayi|gai|hoga|hogi|allah|khuda|inshallah|mashallah|subhanallah|alhamdulillah|meherbani|zaroor|bilkul|pata|pta|matlab|baat|bat|kaam|kam|ghar|paani|pani|khana|khairiyat|pagal|sona|gussa|naraz|khush|milte|sunao|likhna|likho|likha|esa|aisa|jasa|jaisa|wasa|waisa|kisi|kasi|koii|koi|ane|anee|aane|cheez|esma|isma|isme|ismein|osma|usma|usme|usmein|wo|woh|ye|yeh|jis|kis|jab|jb|tab|tb|taka|taake|saky|sake|sakey|hona|honi|hone|rehna|rehna|zyda|zyada|ziyada|thora|thoda|bura|buri|buraa|sahi|galt|galat|naam|nam|shukar|dua|yaad|yad|mohabbat|ishq|wada|subah|raat|sham|kalma|roza|namaz)\b/i;
 
 function normalizeRomanUrduForTranslit(input: string): string {
   return input
-    .replace(/\bnhi\b/gi, 'nahi')
-    .replace(/\bkch\b/gi, 'kuch')
-    .replace(/\bkoch\b/gi, 'kuch')
+    .replace(/\b(aoa|assalam\s*o\s*alaikum|asalam\s*o\s*alaikum|assalamualaikum)\b/gi, 'assalam o alaikum')
+    .replace(/\b(ws|w\.?salam|walaikum\s*assalam|walikum\s*salam)\b/gi, 'walaikum assalam')
+    .replace(/\bnhi\b|\bnai\b/gi, 'nahi')
+    .replace(/\bkch\b|\bkoch\b/gi, 'kuch')
     .replace(/\bsb\b/gi, 'sab')
     .replace(/\bhm\b/gi, 'hum')
-    .replace(/\byr\b/gi, 'yaar')
-    .replace(/\byar\b/gi, 'yaar')
+    .replace(/\byr\b|\byar\b/gi, 'yaar')
     .replace(/\bap\b/gi, 'aap')
-    .replace(/\bapka\b/gi, 'aapka')
-    .replace(/\bapki\b/gi, 'aapki')
-    .replace(/\bapke\b/gi, 'aapke')
-    .replace(/\bkrdo\b/gi, 'kar do')
-    .replace(/\bkardo\b/gi, 'kar do')
+    .replace(/\bapka\b/gi, 'aap ka')
+    .replace(/\bapki\b/gi, 'aap ki')
+    .replace(/\bapke\b/gi, 'aap ke')
+    .replace(/\bkrdo\b|\bkardo\b/gi, 'kar do')
     .replace(/\bkrna\b/gi, 'karna')
     .replace(/\bkrni\b/gi, 'karni')
     .replace(/\bkrne\b/gi, 'karne')
@@ -76,34 +75,75 @@ function normalizeRomanUrduForTranslit(input: string): string {
     .replace(/\bkro\b/gi, 'karo')
     .replace(/\brha\b/gi, 'raha')
     .replace(/\brhi\b/gi, 'rahi')
-    .replace(/\bboht\b/gi, 'bahut')
-    .replace(/\bbhot\b/gi, 'bahut')
-    .replace(/\bbohat\b/gi, 'bahut')
+    .replace(/\brhy\b/gi, 'rahe')
+    .replace(/\bboht\b|\bbhot\b|\bbohat\b/gi, 'bahut')
     .replace(/\bsamj\b/gi, 'samajh')
     .replace(/\batee\b/gi, 'aati')
     .replace(/\banee\b/gi, 'aani')
     .replace(/\baane\b/gi, 'aane')
-    .replace(/\bchahiye\b/gi, 'chahiye')
-    .replace(/\bchaiye\b/gi, 'chahiye')
-    .replace(/\bkesy\b/gi, 'kaise')
-    .replace(/\bkese\b/gi, 'kaise')
-    .replace(/\bkyu\b/gi, 'kyun')
+    .replace(/\bchaiye\b|\bchahye\b/gi, 'chahiye')
+    .replace(/\bkesy\b|\bkese\b/gi, 'kaise')
+    .replace(/\bkesi\b/gi, 'kaisi')
+    .replace(/\bkyu\b|\bqn\b/gi, 'kyun')
     .replace(/\bpta\b/gi, 'pata')
     .replace(/\bsy\b/gi, 'se')
-    .replace(/\bha\b/gi, 'hai')
+    .replace(/\bha\b|\bh\b/gi, 'hai')
+    .replace(/\bhn\b/gi, 'hain')
+    .replace(/\bhu\b/gi, 'hoon')
     .replace(/\bma\b/gi, 'mein')
+    .replace(/\besma\b|\bisma\b|\bisme\b/gi, 'is mein')
+    .replace(/\bosma\b|\busma\b|\busme\b/gi, 'us mein')
     .replace(/\besa\b/gi, 'aisa')
     .replace(/\bjasa\b/gi, 'jaisa')
+    .replace(/\bwasa\b/gi, 'waisa')
+    .replace(/\btaka\b/gi, 'taake')
+    .replace(/\bsaky\b|\bsakey\b/gi, 'sake')
     .replace(/\blarki\b/gi, 'ladki')
     .replace(/\blarka\b/gi, 'ladka')
-    .replace(/\bplz\b/gi, 'please')
+    .replace(/\bawaz\b|\bawaaz\b/gi, 'aawaaz')
+    .replace(/\bthik\b/gi, 'theek')
+    .replace(/\bachi\b/gi, 'achhi')
+    .replace(/\bacha\b/gi, 'achha')
+    .replace(/\bkasi\b/gi, 'kisi')
+    .replace(/\bkoii\b/gi, 'koi')
+    .replace(/\bsunao\b/gi, 'sunaao')
+    .replace(/\bbatao\b/gi, 'bataao')
+    .replace(/\bzyada\b|\bziada\b/gi, 'ziyada')
+    .replace(/\bthora\b/gi, 'thoda')
+    .replace(/\bplz\b|\bpls\b/gi, 'please')
+    .replace(/\bmsgs?\b/gi, 'message')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+async function convertRomanUrduToNaturalUrduWithAi(text: string): Promise<string | null> {
+  const ai = getTtsAiClient();
+  if (!ai) return null;
+  try {
+    const res = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents:
+          'Convert the following Roman Urdu / mixed Urdu-English message into completely natural, everyday spoken Pakistani Urdu script (Nastaliq-ready Urdu characters), keeping English tech words phonetically smooth in Urdu (like وائس، میسج، بوٹ) and adding natural Urdu punctuation (، and ۔) for expressive human speech pauses. Output ONLY the Urdu text, nothing else:\n\n' +
+          text,
+      }),
+      new Promise<null>((r) => setTimeout(() => r(null), 5000)),
+    ]);
+    const out = res?.text?.trim();
+    if (out && /[\u0600-\u06FF]/.test(out) && out.length < text.length * 4 + 80) {
+      return out;
+    }
+  } catch {
+    // ignore & fallback to transliterator
+  }
+  return null;
+}
+
 async function transliterateRomanUrduToUrdu(text: string): Promise<string> {
+  const aiUrdu = await convertRomanUrduToNaturalUrduWithAi(text);
+  if (aiUrdu) return aiUrdu;
+
   const prepared = normalizeRomanUrduForTranslit(text);
-  // Keep common English words that are cleaner if pronounced naturally as phonetic Urdu or split cleanly
   try {
     const url = `https://inputtools.google.com/request?text=${encodeURIComponent(prepared)}&itc=ur-t-i0-und&num=1&cp=0&cs=1&ie=utf-8&oe=utf-8`;
     const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
@@ -113,9 +153,18 @@ async function transliterateRomanUrduToUrdu(text: string): Promise<string> {
         const converted = json[1]
           .map((item: any) => {
             const candidate = item?.[1]?.[0];
-            return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : String(item?.[0] || '');
+            return typeof candidate === 'string' && candidate.trim()
+              ? candidate.trim()
+              : String(item?.[0] || '');
           })
           .join(' ')
+          // Clean up common broken single-letter transliteration artifacts
+          .replace(/(^|\s)ہ(\s|$|،|۔)/g, '$1ہے$2')
+          .replace(/(^|\s)ک(\s|$)/g, '$1کے$2')
+          .replace(/(^|\s)س(\s|$)/g, '$1سے$2')
+          .replace(/لارکی/g, 'لڑکی')
+          .replace(/سنو\s+کیا/g, 'سناؤ، کیا')
+          .replace(/,/g, '،')
           .replace(/\s+/g, ' ')
           .trim();
         if (converted && /[\u0600-\u06FF]/.test(converted)) {
@@ -170,10 +219,13 @@ async function synthesizeWithBingNeural(
   text: string,
   xmlLang: string,
   voiceName: string,
-  prosodyRate = '-3%',
-  prosodyPitch = '+2%'
+  useChatStyle = true
 ): Promise<Buffer | null> {
-  const ssml = `<speak version="1.0" xml:lang="${xmlLang}"><voice xml:lang="${xmlLang}" xml:gender="Female" name="${voiceName}"><prosody rate="${prosodyRate}" pitch="${prosodyPitch}">${escapeXml(text)}</prosody></voice></speak>`;
+  // IMPORTANT: Avoid <prosody pitch="..."> DSP shifting — zero pitch distortion keeps human timbre warm & natural!
+  const escaped = escapeXml(text).replace(/([،,؛])/g, '$1<break time="160ms"/>');
+  const ssml = useChatStyle
+    ? `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="${xmlLang}"><voice xml:lang="${xmlLang}" xml:gender="Female" name="${voiceName}"><mstts:express-as style="chat" styledegree="1.2">${escaped}</mstts:express-as></voice></speak>`
+    : `<speak version="1.0" xml:lang="${xmlLang}"><voice xml:lang="${xmlLang}" xml:gender="Female" name="${voiceName}">${escaped}</voice></speak>`;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const sess = await getBingSession(attempt === 1);
@@ -202,7 +254,10 @@ async function synthesizeWithBingNeural(
       if (res.ok) {
         const ct = (res.headers.get('content-type') || '').toLowerCase();
         const buf = Buffer.from(await res.arrayBuffer());
-        if (buf.length > 400 && (ct.includes('audio') || ct.includes('mpeg') || buf[0] === 0xff || buf.subarray(0, 3).toString() === 'ID3')) {
+        if (
+          buf.length > 400 &&
+          (ct.includes('audio') || ct.includes('mpeg') || buf[0] === 0xff || buf.subarray(0, 3).toString() === 'ID3')
+        ) {
           return buf;
         }
       }
@@ -214,41 +269,62 @@ async function synthesizeWithBingNeural(
   return null;
 }
 
-async function synthesizeWithGeminiTts(text: string): Promise<Buffer | null> {
+async function synthesizeWithGeminiTts(
+  text: string,
+  isUrdu: boolean
+): Promise<{ buffer: Buffer; model: string; voice: string } | null> {
   const ai = getTtsAiClient();
   if (!ai) return null;
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+
+  const voiceStyle = isUrdu
+    ? 'Sweet, soft-spoken young Pakistani girl speaking everyday conversational Urdu naturally like a real WhatsApp voice note to a friend, with warm gentle breath, natural smile, expressive feminine intonation, smooth pacing, and zero robotic stiffness'
+    : 'Warm, expressive, natural young woman speaking casually like a real friend sending a voice note, soft friendly tone, never robotic';
+
+  const attempts: Array<{ model: string; voiceName: string }> = [
+    { model: 'gemini-3.8-flash-tts', voiceName: 'Zephyr' },
+    { model: 'gemini-3.8-flash-lite-tts', voiceName: 'Zephyr' },
+    { model: 'gemini-3.8-flash-lite-tts', voiceName: 'Kore' },
+  ];
+
+  for (const cfg of attempts) {
+    try {
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: cfg.model,
+          contents: [
             {
-              text,
-              speechMetadata: {
-                style: 'Warm, gentle, natural young Pakistani woman speaking clearly and expressively',
-              },
+              role: 'user',
+              parts: [
+                {
+                  text,
+                  speechMetadata: {
+                    style: voiceStyle,
+                  },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' },
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: cfg.voiceName },
+              },
+            },
           },
-        },
-      },
-    });
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (base64Audio) {
-      const wavBuf = Buffer.from(base64Audio, 'base64');
-      if (wavBuf.length > 500) return wavBuf;
+        }),
+        new Promise<null>((r) => setTimeout(() => r(null), 10000)),
+      ]);
+      const base64Audio = response?.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (base64Audio) {
+        const wavBuf = Buffer.from(base64Audio, 'base64');
+        if (wavBuf.length > 500) {
+          return { buffer: wavBuf, model: cfg.model, voice: cfg.voiceName };
+        }
+      }
+    } catch {
+      // try next Gemini TTS configuration
     }
-  } catch {
-    // fall back to neural Bing TTS
   }
   return null;
 }
@@ -286,21 +362,28 @@ async function convertAudioBufferToWhatsAppPtt(
 
   try {
     await fs.promises.writeFile(inFile, inputBuf);
+    // Use high-clarity studio audio profile (-application audio, 96kbps) with subtle vocal warmth instead of narrow voip compression
+    const audioFilter =
+      'highpass=f=70,equalizer=f=210:width_type=o:width=1.4:g=2.2,equalizer=f=3200:width_type=o:width=1.4:g=1.4,loudnorm=I=-15:TP=-1.2:LRA=6,alimiter=limit=0.95';
     await execFileAsync('ffmpeg', [
       '-y',
       '-i',
       inFile,
       '-vn',
+      '-af',
+      audioFilter,
       '-c:a',
       'libopus',
       '-b:a',
-      '64k',
+      '96k',
+      '-vbr',
+      'on',
       '-ar',
       '48000',
       '-ac',
       '1',
       '-application',
-      'voip',
+      'audio',
       outFile,
     ]);
     if (fs.existsSync(outFile)) {
@@ -330,10 +413,10 @@ async function convertAudioBufferToWhatsAppPtt(
 export async function synthesizeNaturalFemaleSpeech(
   rawInput: string
 ): Promise<TtsSynthesisResult | null> {
-  // Optional language override: `.tts en <text>`, `.tts ur <text>`, `.tts hi <text>`, `.tts ar <text>`
+  // Optional language override: `.tts en <text>`, `.tts ur <text>`, `.tts hindi <text>`, `.tts ar <text>`
   let forcedLang = '';
   let textToSpeak = rawInput.trim();
-  const langMatch = /^(ur|urdu|en|eng|english|hi|hindi|ar|arabic|tr|es|fr)\s+([\s\S]+)$/i.exec(
+  const langMatch = /^(ur|urdu|en|eng|english|hindi|ar|arabic|tr|es|fr)\s+([\s\S]+)$/i.exec(
     textToSpeak
   );
   if (langMatch) {
@@ -355,13 +438,14 @@ export async function synthesizeNaturalFemaleSpeech(
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!cleanText) cleanText = textToSpeak.slice(0, 350);
+  if (!cleanText) cleanText = textToSpeak.slice(0, 450);
   if (!cleanText) return null;
-  const boundedText = cleanText.slice(0, 450);
+  const boundedText = cleanText.slice(0, 550);
 
   const hasUrduScript = /[\u0600-\u06FF]/.test(boundedText);
   const hasHindiScript = /[\u0900-\u097F]/.test(boundedText);
-  const romanUrduMatches = boundedText.match(new RegExp(ROMAN_URDU_WORDS_RE.source, 'gi')) || [];
+  const normalizedCheck = normalizeRomanUrduForTranslit(boundedText);
+  const romanUrduMatches = normalizedCheck.match(new RegExp(ROMAN_URDU_WORDS_RE.source, 'gi')) || [];
   const isRomanUrdu =
     forcedLang === 'ur' ||
     forcedLang === 'urdu' ||
@@ -372,10 +456,12 @@ export async function synthesizeNaturalFemaleSpeech(
       forcedLang !== 'english' &&
       romanUrduMatches.length >= 1);
 
+  const isUrduTarget = Boolean(hasUrduScript || isRomanUrdu);
+
   let speechText = boundedText;
   let xmlLang = 'en-US';
-  let primaryVoice = 'en-US-AvaMultilingualNeural';
-  let secondaryVoice = 'en-US-JennyNeural';
+  let primaryVoice = 'en-US-EmmaMultilingualNeural';
+  let secondaryVoice = 'en-US-AvaMultilingualNeural';
   let fallbackTranslateLang = 'en';
 
   if (forcedLang === 'ar' || forcedLang === 'arabic') {
@@ -391,47 +477,53 @@ export async function synthesizeNaturalFemaleSpeech(
   } else if (forcedLang === 'tr') {
     xmlLang = 'tr-TR';
     primaryVoice = 'tr-TR-EmelNeural';
-    secondaryVoice = 'en-US-AvaMultilingualNeural';
+    secondaryVoice = 'en-US-EmmaMultilingualNeural';
     fallbackTranslateLang = 'tr';
   } else if (forcedLang === 'es') {
     xmlLang = 'es-ES';
     primaryVoice = 'es-ES-ElviraNeural';
-    secondaryVoice = 'en-US-AvaMultilingualNeural';
+    secondaryVoice = 'en-US-EmmaMultilingualNeural';
     fallbackTranslateLang = 'es';
   } else if (forcedLang === 'fr') {
     xmlLang = 'fr-FR';
     primaryVoice = 'fr-FR-DeniseNeural';
-    secondaryVoice = 'en-US-AvaMultilingualNeural';
+    secondaryVoice = 'en-US-EmmaMultilingualNeural';
     fallbackTranslateLang = 'fr';
-  } else if (hasUrduScript || isRomanUrdu) {
-    xmlLang = 'ur-PK';
-    primaryVoice = 'ur-PK-UzmaNeural';
-    secondaryVoice = 'hi-IN-SwaraNeural';
+  } else if (isUrduTarget) {
+    // ur-IN-GulNeural has a naturally sweeter, younger, conversational female timbre than ur-PK-UzmaNeural
+    xmlLang = 'ur-IN';
+    primaryVoice = 'ur-IN-GulNeural';
+    secondaryVoice = 'ur-PK-UzmaNeural';
     fallbackTranslateLang = 'ur';
     if (!hasUrduScript) {
       speechText = await transliterateRomanUrduToUrdu(boundedText);
     }
   }
 
-  // Tier 1: Gemini 3.8 Flash Lite TTS (Kore - Natural Female) when GEMINI_API_KEY is available
-  const geminiWav = await synthesizeWithGeminiTts(speechText);
-  if (geminiWav) {
-    const encoded = await convertAudioBufferToWhatsAppPtt(geminiWav, 'wav');
+  // Tier 1: Gemini 3.8 Flash TTS Voice Design (Zephyr/Kore - Studio Real Human Female) when GEMINI_API_KEY is available
+  const geminiResult = await synthesizeWithGeminiTts(speechText, isUrduTarget);
+  if (geminiResult) {
+    const encoded = await convertAudioBufferToWhatsAppPtt(geminiResult.buffer, 'wav');
     return {
       ...encoded,
-      engine: 'gemini-3.8-flash-lite-tts',
-      voice: 'Kore',
+      engine: geminiResult.model,
+      voice: geminiResult.voice,
     };
   }
 
-  // Tier 2: Microsoft Neural Female Voices (Uzma / AvaMultilingual / Swara / Jenny)
-  let neuralMp3 = await synthesizeWithBingNeural(speechText, xmlLang, primaryVoice, '-3%', '+2%');
+  // Tier 2: Microsoft Neural Female Voices (GulNeural / UzmaNeural / EmmaMultilingual / Swara) with ZERO pitch distortion
+  let neuralMp3 = await synthesizeWithBingNeural(speechText, xmlLang, primaryVoice, true);
+  if (!neuralMp3) {
+    neuralMp3 = await synthesizeWithBingNeural(speechText, xmlLang, primaryVoice, false);
+  }
   let usedVoice = primaryVoice;
 
   if (!neuralMp3 && secondaryVoice !== primaryVoice) {
     const secLang = secondaryVoice.split('-').slice(0, 2).join('-');
-    const secText = secondaryVoice === 'hi-IN-SwaraNeural' && !hasHindiScript ? boundedText : speechText;
-    neuralMp3 = await synthesizeWithBingNeural(secText, secLang, secondaryVoice, '-2%', '+2%');
+    neuralMp3 = await synthesizeWithBingNeural(speechText, secLang, secondaryVoice, true);
+    if (!neuralMp3) {
+      neuralMp3 = await synthesizeWithBingNeural(speechText, secLang, secondaryVoice, false);
+    }
     usedVoice = secondaryVoice;
   }
 
@@ -445,7 +537,7 @@ export async function synthesizeNaturalFemaleSpeech(
   }
 
   // Tier 3: TikTok Natural Female Voice for Latin text
-  if (!hasUrduScript && !hasHindiScript) {
+  if (!hasUrduScript && !hasHindiScript && !isUrduTarget) {
     const ttMp3 = await synthesizeWithTikTokFemale(boundedText);
     if (ttMp3) {
       const encoded = await convertAudioBufferToWhatsAppPtt(ttMp3, 'mp3');
@@ -457,10 +549,10 @@ export async function synthesizeNaturalFemaleSpeech(
     }
   }
 
-  // Tier 4: Last-resort fallback (Google Translate TTS)
+  // Tier 4: Last-resort fallback (Google Translate TTS 24kHz)
   try {
-    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${fallbackTranslateLang}&q=${encodeURIComponent(
-      speechText.slice(0, 200)
+    const ttsUrl = `https://translate.googleapis.com/translate_tts?client=gtx&ie=UTF-8&tl=${fallbackTranslateLang}&q=${encodeURIComponent(
+      speechText.slice(0, 220)
     )}`;
     const ttsRes = await fetch(ttsUrl, {
       headers: {

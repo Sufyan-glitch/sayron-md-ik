@@ -8,6 +8,25 @@ import type {
   ProductItem,
   FaqItem,
   ChatMessage,
+  BotInstanceConfig,
+  DeploymentHistoryEntry,
+  SessionConnectionLog,
+  WorkflowItem,
+  WorkflowExecutionLog,
+  PluginItem,
+  PluginPermission,
+  BotLabTestConfig,
+  BotLabRunLog,
+  CommunityPost,
+  CommunityReport,
+  SupportTicket,
+  PlatformSlotLimits,
+  SubscriptionRequest,
+  PlatformUserPublic,
+  UserApiKeyRecord,
+  SecurityAlert,
+  AutoBackupSchedule,
+  PlanTier,
 } from './src/types.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -44,6 +63,9 @@ export interface BotSettings {
   typingIndicator: boolean;
   autoRead: boolean;
   autoReact: boolean;
+  autoReactMode?: 'all' | 'dm' | 'group' | 'cmd';
+  autoReactStyle?: 'vip' | 'fire' | 'heart' | 'gaming' | 'islamic' | 'savage' | 'custom';
+  autoReactEmojis?: string[];
   autoStatusView: boolean;
   autoStatusLike: boolean;
   statusLikeEmoji: string;
@@ -62,8 +84,13 @@ export interface BotSettings {
   antiVv?: boolean;
   autoJoin?: boolean;
   callMusic?: boolean;
+  callMusicTrackPath?: string;
+  callMusicTrackTitle?: string;
+  callMusicGainDb?: number;
+  callMusicAutoReject?: boolean;
   alwaysOnline?: boolean;
   payInfo?: string;
+  welcomeMessage?: string;
 }
 
 export interface CustomCommandItem {
@@ -201,12 +228,31 @@ export interface UserMeta {
 export interface GroupConfig {
   rules: string;
   welcome: boolean;
+  welcome2?: boolean;
+  customWelcome2?: string;
   goodbye: boolean;
+  customGoodbye?: string;
   antilink: boolean;
   antispam: boolean;
   groupAi: boolean;
   antiUnauthorizedAdmin?: boolean;
   authorizedAdmins?: string[];
+  antiakick?: boolean;
+  noraid?: boolean;
+  gcstatusdel?: boolean;
+  antiadd?: boolean;
+  nofwd?: boolean;
+  antimedia?: boolean;
+  nostick?: boolean;
+  antibot?: boolean;
+  antipaymsg?: boolean;
+  antidel?: boolean;
+  antiscam?: boolean;
+  antitag?: boolean;
+  banstick?: boolean;
+  bannedStickerHashes?: string[];
+  slowmodeSec?: number;
+  mutedUsers?: Record<string, number>;
   antigm?: boolean;
   antigroupstatus?: boolean;
   antimod?: boolean;
@@ -228,6 +274,38 @@ export interface TodoItem {
   task: string;
   done: boolean;
   createdAt: string;
+}
+
+export interface StoredPlatformUser {
+  id: string;
+  name: string;
+  handle: string;
+  email: string;
+  passwordHash: string;
+  passwordSalt: string;
+  role: 'user' | 'premium' | 'admin';
+  plan: PlanTier;
+  suspended: boolean;
+  bio: string;
+  avatarUrl: string;
+  showcaseTitle: string;
+  preferredLanguage: string;
+  createdAt: string;
+  lastLoginAt: string;
+}
+
+export interface StoredUserSession {
+  token: string;
+  userId: string;
+  ip: string;
+  userAgent: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface StoredApiKey extends UserApiKeyRecord {
+  userId: string;
+  keyHash: string;
 }
 
 interface PersistedStore {
@@ -256,6 +334,24 @@ interface PersistedStore {
   commandExecutions: Record<string, number>;
   sudoNumbers?: string[];
   customVars?: Record<string, string>;
+  botConfigs?: Record<string, BotInstanceConfig>;
+  deploymentHistory?: DeploymentHistoryEntry[];
+  sessionConnectionLogs?: Record<string, SessionConnectionLog[]>;
+  workflows?: WorkflowItem[];
+  workflowExecutions?: WorkflowExecutionLog[];
+  plugins?: PluginItem[];
+  botLabConfigs?: BotLabTestConfig[];
+  botLabLogs?: BotLabRunLog[];
+  communityPosts?: CommunityPost[];
+  communityReports?: CommunityReport[];
+  supportTickets?: SupportTicket[];
+  platformUsers?: Record<string, StoredPlatformUser>;
+  userAuthSessions?: Record<string, StoredUserSession>;
+  userApiKeys?: StoredApiKey[];
+  securityAlerts?: SecurityAlert[];
+  subscriptionRequests?: SubscriptionRequest[];
+  slotLimits?: PlatformSlotLimits;
+  backupSchedule?: AutoBackupSchedule;
   analytics: {
     totalMessagesProcessed: number;
     aiRepliesSent: number;
@@ -265,7 +361,208 @@ interface PersistedStore {
   };
 }
 
-const CURRENT_STORE_VERSION = 9;
+const CURRENT_STORE_VERSION = 10;
+
+const DEFAULT_SLOT_LIMITS: PlatformSlotLimits = {
+  freeMaxBots: 2,
+  premiumMaxBots: 6,
+  freeMaxWorkflows: 5,
+  premiumMaxWorkflows: 25,
+  freeMaxPlugins: 4,
+  premiumMaxPlugins: 12,
+  maxSessionsPerServer: 8,
+};
+
+const DEFAULT_PLUGINS: PluginItem[] = [
+  {
+    id: 'plugin-antivv-vault',
+    name: 'View-Once Media Vault',
+    description: 'Caches incoming View-Once media metadata and enables .vv / .vv2 / .antivv recovery workflows.',
+    category: 'Security',
+    version: '2.4.0',
+    latestVersion: '2.4.0',
+    developer: 'SUFYAN-X-IK Core',
+    installed: true,
+    enabled: true,
+    trusted: true,
+    permissions: ['read_messages', 'manage_media'],
+    grantedPermissions: ['read_messages', 'manage_media'],
+    updateAvailable: false,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-antidelete-shield',
+    name: 'Anti-Delete Message Shield',
+    description: 'Retains temporary message snapshots in memory so revoked messages can be inspected when Anti-Delete is enabled.',
+    category: 'Security',
+    version: '2.1.0',
+    latestVersion: '2.2.0',
+    developer: 'SUFYAN-X-IK Core',
+    installed: true,
+    enabled: false,
+    trusted: true,
+    permissions: ['read_messages', 'send_replies'],
+    grantedPermissions: ['read_messages', 'send_replies'],
+    updateAvailable: true,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-status-reactor',
+    name: 'Auto Status View & Reactor',
+    description: 'Automatically views WhatsApp contact statuses and optionally sends your configured reaction emoji.',
+    category: 'Automation',
+    version: '1.8.0',
+    latestVersion: '1.8.0',
+    developer: 'SAYRON Automation Labs',
+    installed: true,
+    enabled: true,
+    trusted: true,
+    permissions: ['status_automation'],
+    grantedPermissions: ['status_automation'],
+    updateAvailable: false,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-keyword-responder',
+    name: 'Visual Keyword Auto-Responder',
+    description: 'Powers instant rule-based replies and routing triggers created inside the Visual Automation Studio.',
+    category: 'Automation',
+    version: '3.0.1',
+    latestVersion: '3.0.1',
+    developer: 'SUFYAN-X-IK Core',
+    installed: true,
+    enabled: true,
+    trusted: true,
+    permissions: ['read_messages', 'send_replies'],
+    grantedPermissions: ['read_messages', 'send_replies'],
+    updateAvailable: false,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-group-guardian',
+    name: 'Group Sentinel & Anti-Link',
+    description: 'Monitors group links, mass-mentions, and warn thresholds per group policy.',
+    category: 'Group Ops',
+    version: '2.3.0',
+    latestVersion: '2.3.0',
+    developer: 'SUFYAN-X-IK Core',
+    installed: true,
+    enabled: true,
+    trusted: true,
+    permissions: ['read_messages', 'group_moderation', 'send_replies'],
+    grantedPermissions: ['read_messages', 'group_moderation', 'send_replies'],
+    updateAvailable: false,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-gemini-crm',
+    name: 'Gemini Lead & Support Router',
+    description: 'Analyzes incoming customer inquiries with Gemini AI and flags owner handover conversations in Live Chat.',
+    category: 'AI & CRM',
+    version: '1.9.2',
+    latestVersion: '2.0.0',
+    developer: 'SAYRON AI Division',
+    installed: false,
+    enabled: false,
+    trusted: true,
+    permissions: ['read_messages', 'send_replies', 'analytics_read'],
+    grantedPermissions: ['read_messages', 'analytics_read'],
+    updateAvailable: true,
+    installCount: 0,
+  },
+  {
+    id: 'plugin-media-studio',
+    name: 'HD Media & Sticker Converter',
+    description: 'Enhances .sticker, .toimg, .song, and .video pipelines with smart size validation.',
+    category: 'Media',
+    version: '2.0.4',
+    latestVersion: '2.0.4',
+    developer: 'SAYRON Media Team',
+    installed: false,
+    enabled: false,
+    trusted: true,
+    permissions: ['read_messages', 'manage_media', 'send_replies'],
+    grantedPermissions: ['read_messages', 'manage_media'],
+    updateAvailable: false,
+    installCount: 0,
+  },
+];
+
+const DEFAULT_WORKFLOWS: WorkflowItem[] = [
+  {
+    id: 'wf-welcome-starter',
+    name: 'New Contact Welcome Greeting',
+    description: 'Greets first-time DM contacts with your configured SAYRON MD welcome message.',
+    enabled: false,
+    triggerType: 'new_user',
+    triggerValue: 'first_message',
+    conditionType: 'dm_only',
+    conditionValue: '',
+    actionType: 'send_reply',
+    actionPayload: 'Assalam o Alaikum! Welcome to SAYRON MD Bot Platform. Send .menu to explore commands or ask your question directly.',
+    runCount: 0,
+    createdAt: '2026-11-24T00:00:00.000Z',
+  },
+  {
+    id: 'wf-support-router',
+    name: 'Support & Order Handover Router',
+    description: 'Flags urgent support or payment queries in Live Chat for immediate owner attention.',
+    enabled: false,
+    triggerType: 'support_request',
+    triggerValue: 'support, help, payment, order, issue, problem',
+    conditionType: 'dm_only',
+    conditionValue: '',
+    actionType: 'route_support',
+    actionPayload: 'Your support request has been prioritized in our Live Chat console. Our team will respond shortly.',
+    runCount: 0,
+    createdAt: '2026-11-24T00:00:00.000Z',
+  },
+  {
+    id: 'wf-price-keyword',
+    name: 'Pricing & Packages Auto-Reply',
+    description: 'Replies automatically when someone asks about price, package, or rates.',
+    enabled: false,
+    triggerType: 'keyword',
+    triggerValue: 'price, rates, package, buy',
+    conditionType: 'dm_only',
+    conditionValue: '',
+    actionType: 'send_reply',
+    actionPayload: 'Check our active services and packages! Reply with .menu or ask specifically about CapCut Pro, ChatGPT Plus, or Custom Bot Development.',
+    runCount: 0,
+    createdAt: '2026-11-24T00:00:00.000Z',
+  },
+];
+
+const DEFAULT_COMMUNITY_POSTS: CommunityPost[] = [
+  {
+    id: 'post-launch-sayron',
+    type: 'announcement',
+    title: 'SAYRON MD Ultimate Bot Platform Now Live',
+    content: 'Welcome to the upgraded SAYRON MD SaaS workspace — manage multiple WhatsApp bot nodes, customize Gemini AI Brain, build visual keyword workflows, and test commands safely inside Bot Lab before deploying live.',
+    authorName: 'SUFYAN-X-IK',
+    authorHandle: '@sufyan_x_ik',
+    authorRole: 'Founder',
+    tags: ['Release', 'Platform', 'Multi-Device'],
+    likes: 0,
+    pinned: true,
+    comments: [],
+    createdAt: '2026-11-24T00:00:00.000Z',
+  },
+  {
+    id: 'post-tutorial-qr-desktop',
+    type: 'tutorial',
+    title: 'Guide: Desktop (Mac • QR) vs Phone Pairing Code Linking',
+    content: 'Use Desktop (Mac • QR) with QR Code scanning for full desktop linked-device capabilities including View-Once recovery (.vv / .vv2 / .antivv on). When using 8-digit phone Pairing Code, the platform automatically routes through Safari/Chrome Web handshake for reliable linking.',
+    authorName: 'SUFYAN-X-IK',
+    authorHandle: '@sufyan_x_ik',
+    authorRole: 'Founder',
+    tags: ['Tutorial', 'Linking', 'View-Once'],
+    likes: 0,
+    pinned: false,
+    comments: [],
+    createdAt: '2026-11-24T00:00:00.000Z',
+  },
+];
 
 function hashPin(pin: string): string {
   return crypto.createHash('sha256').update(`xik_salt_${pin}`).digest('hex');
@@ -288,7 +585,7 @@ const DEFAULT_SETTINGS: BotSettings = {
   autoTyping: true,
   autoRecording: false,
   botMode: 'public',
-  ownerNumber: '923464267218, 923708392045',
+  ownerNumber: '923136851406',
   channelJid: DEFAULT_CHANNEL_JID,
   channelInviteCode: DEFAULT_CHANNEL_INVITE_CODE,
   channelName: 'SAYRON MD • X-IK AI',
@@ -300,7 +597,7 @@ const DEFAULT_SETTINGS: BotSettings = {
   callMusic: false,
   alwaysOnline: true,
   payInfo:
-    'EasyPaisa / JazzCash / SadaPay: +92 346 4267218 (SUFYAN-X-IK)\nSend payment screenshot after transfer.',
+    'EasyPaisa / JazzCash / SadaPay: +92 313 6851406 (SUFYAN-X-IK)\nSend payment screenshot after transfer.',
 };
 
 const DEFAULT_PRODUCTS: ProductItem[] = [
@@ -381,7 +678,7 @@ const DEFAULT_BUSINESS: BusinessKnowledge = {
   ownerBio:
     'SUFYAN-X-IK is a full-stack developer, AI automation specialist, and digital entrepreneur.',
   ownerStatus: 'Available',
-  contactNumbers: '+92 346 4267218',
+  contactNumbers: '+92 313 6851406',
   workingHours: '24/7 Active',
   supportedLanguages: ['Urdu', 'Roman Urdu', 'English', 'Punjabi', 'Hindi'],
   toneOfVoice:
@@ -462,7 +759,7 @@ class StoreManager {
         announcement: '🔥 SAYRON MD Active • Developed by SUFYAN-X-IK',
         showAnnouncement: true,
         bannerUrl: DEFAULT_MENU_IMAGE_PATH,
-        contactPhone: '+92 346 4267218',
+        contactPhone: '+92 313 6851406',
         channelUrl: DEFAULT_CHANNEL_URL,
         theme: 'cyberpunk-neon',
       },
@@ -470,6 +767,28 @@ class StoreManager {
       commandExecutions: {},
       sudoNumbers: [],
       customVars: {},
+      botConfigs: {},
+      deploymentHistory: [],
+      sessionConnectionLogs: {},
+      workflows: [...DEFAULT_WORKFLOWS],
+      workflowExecutions: [],
+      plugins: [...DEFAULT_PLUGINS],
+      botLabConfigs: [],
+      botLabLogs: [],
+      communityPosts: [...DEFAULT_COMMUNITY_POSTS],
+      communityReports: [],
+      supportTickets: [],
+      platformUsers: {},
+      userAuthSessions: {},
+      userApiKeys: [],
+      securityAlerts: [],
+      subscriptionRequests: [],
+      slotLimits: { ...DEFAULT_SLOT_LIMITS },
+      backupSchedule: {
+        enabled: true,
+        intervalHours: 24,
+        encryptCredentials: true,
+      },
       analytics: {
         totalMessagesProcessed: 0,
         aiRepliesSent: 0,
@@ -542,15 +861,35 @@ class StoreManager {
           oldJid === '120363398002948512@newsletter' ||
           oldJid === '120363000000000000@newsletter';
 
+        const sanitizeLegacyOwner = (rawVal: string): string => {
+          const rawStr = String(rawVal ?? '').trim();
+          if (!rawStr) return '';
+          const legacyRemoved = new Set(['923464267218', '03464267218', '3464267218', '923708392045', '03708392045', '3708392045']);
+          const tokens = rawStr
+            .split(/[,;\s|/]+/)
+            .map((t) => t.replace(/[^0-9]/g, ''))
+            .filter((t) => t.length >= 7)
+            .map((t) => (t.length === 11 && t.startsWith('03') ? `92${t.slice(1)}` : t));
+          const hadLegacy = tokens.some((t) => legacyRemoved.has(t));
+          const filtered = Array.from(new Set(tokens.filter((t) => !legacyRemoved.has(t))));
+          if (filtered.length > 0) return filtered.join(', ');
+          return hadLegacy ? '923136851406' : '';
+        };
+
         const hasExplicitOwner = Boolean(
           effective?.settings &&
             Object.prototype.hasOwnProperty.call(effective.settings, 'ownerNumber')
         );
-        const savedOwnerNumber = hasExplicitOwner
+        const rawSavedOwner = hasExplicitOwner
           ? String(effective.settings.ownerNumber ?? '')
           : (effective?.business?.contactNumbers ??
             effective?.websiteConfig?.contactPhone ??
-            '923464267218');
+            '923136851406');
+        const savedOwnerNumber = sanitizeLegacyOwner(rawSavedOwner) || (hasExplicitOwner && !rawSavedOwner.trim() ? '' : '923136851406');
+        const rawPayInfo = String(effective?.settings?.payInfo ?? DEFAULT_SETTINGS.payInfo ?? '');
+        const cleanPayInfo = rawPayInfo.replace(/(\+?92[\s-]?346[\s-]?4267218|0346[\s-]?4267218)/g, '+92 313 6851406');
+        const rawChannelUrl = String(effective?.websiteConfig?.channelUrl || DEFAULT_CHANNEL_URL);
+        const cleanChannelUrl = rawChannelUrl.replace(/^(https:\/\/whatsapp\.com\/channel\/)+/i, 'https://whatsapp.com/channel/');
 
         this.data = {
           ...defaults,
@@ -563,6 +902,7 @@ class StoreManager {
             ...DEFAULT_SETTINGS,
             ...(effective.settings || {}),
             ownerNumber: savedOwnerNumber,
+            payInfo: cleanPayInfo,
             menuImage: effective?.settings?.menuImage || DEFAULT_MENU_IMAGE_PATH,
             channelInviteCode:
               effective?.settings?.channelInviteCode || DEFAULT_CHANNEL_INVITE_CODE,
@@ -590,9 +930,10 @@ class StoreManager {
           websiteConfig: {
             ...defaults.websiteConfig,
             ...(effective.websiteConfig || {}),
+            channelUrl: cleanChannelUrl,
             contactPhone:
               effective?.websiteConfig?.contactPhone !== undefined
-                ? effective.websiteConfig.contactPhone
+                ? sanitizeLegacyOwner(String(effective.websiteConfig.contactPhone)) || savedOwnerNumber
                 : savedOwnerNumber,
           },
           commandExecutions: effective.commandExecutions || {},
@@ -601,12 +942,65 @@ class StoreManager {
             effective.customVars && typeof effective.customVars === 'object'
               ? effective.customVars
               : {},
+          botConfigs:
+            effective.botConfigs && typeof effective.botConfigs === 'object'
+              ? effective.botConfigs
+              : {},
+          deploymentHistory: Array.isArray(effective.deploymentHistory)
+            ? effective.deploymentHistory
+            : [],
+          sessionConnectionLogs:
+            effective.sessionConnectionLogs && typeof effective.sessionConnectionLogs === 'object'
+              ? effective.sessionConnectionLogs
+              : {},
+          workflows: Array.isArray(effective.workflows)
+            ? effective.workflows
+            : [...DEFAULT_WORKFLOWS],
+          workflowExecutions: Array.isArray(effective.workflowExecutions)
+            ? effective.workflowExecutions
+            : [],
+          plugins: Array.isArray(effective.plugins) && effective.plugins.length > 0
+            ? effective.plugins
+            : [...DEFAULT_PLUGINS],
+          botLabConfigs: Array.isArray(effective.botLabConfigs) ? effective.botLabConfigs : [],
+          botLabLogs: Array.isArray(effective.botLabLogs) ? effective.botLabLogs : [],
+          communityPosts:
+            Array.isArray(effective.communityPosts) && effective.communityPosts.length > 0
+              ? effective.communityPosts
+              : [...DEFAULT_COMMUNITY_POSTS],
+          communityReports: Array.isArray(effective.communityReports)
+            ? effective.communityReports
+            : [],
+          supportTickets: Array.isArray(effective.supportTickets) ? effective.supportTickets : [],
+          platformUsers:
+            effective.platformUsers && typeof effective.platformUsers === 'object'
+              ? effective.platformUsers
+              : {},
+          userAuthSessions:
+            effective.userAuthSessions && typeof effective.userAuthSessions === 'object'
+              ? effective.userAuthSessions
+              : {},
+          userApiKeys: Array.isArray(effective.userApiKeys) ? effective.userApiKeys : [],
+          securityAlerts: Array.isArray(effective.securityAlerts) ? effective.securityAlerts : [],
+          subscriptionRequests: Array.isArray(effective.subscriptionRequests)
+            ? effective.subscriptionRequests
+            : [],
+          slotLimits: {
+            ...DEFAULT_SLOT_LIMITS,
+            ...(effective.slotLimits || {}),
+          },
+          backupSchedule: {
+            enabled: true,
+            intervalHours: 24,
+            encryptCredentials: true,
+            ...(effective.backupSchedule || {}),
+          },
           business: {
             ...DEFAULT_BUSINESS,
             ...(effective.business || {}),
             contactNumbers:
               effective?.business?.contactNumbers !== undefined
-                ? effective.business.contactNumbers
+                ? sanitizeLegacyOwner(String(effective.business.contactNumbers)) || savedOwnerNumber
                 : savedOwnerNumber,
           },
           analytics: {
@@ -655,6 +1049,22 @@ class StoreManager {
       songsPlaylist: this.data.songsPlaylist,
       sudoNumbers: this.data.sudoNumbers || [],
       customVars: this.data.customVars || {},
+      botConfigs: this.data.botConfigs || {},
+      deploymentHistory: (this.data.deploymentHistory || []).slice(0, 100),
+      workflows: this.data.workflows || [],
+      plugins: this.data.plugins || [],
+      botLabConfigs: this.data.botLabConfigs || [],
+      communityPosts: this.data.communityPosts || [],
+      communityReports: this.data.communityReports || [],
+      supportTickets: this.data.supportTickets || [],
+      platformUsers: this.data.platformUsers || {},
+      subscriptionRequests: this.data.subscriptionRequests || [],
+      slotLimits: this.data.slotLimits || DEFAULT_SLOT_LIMITS,
+      backupSchedule: this.data.backupSchedule || {
+        enabled: true,
+        intervalHours: 24,
+        encryptCredentials: true,
+      },
     };
   }
 
@@ -766,6 +1176,23 @@ class StoreManager {
         groupAi: false,
         antiUnauthorizedAdmin: false,
         authorizedAdmins: [],
+        antiakick: false,
+        noraid: false,
+        gcstatusdel: false,
+        antiadd: false,
+        nofwd: false,
+        antimedia: false,
+        nostick: false,
+        antibot: false,
+        antipaymsg: false,
+        antidel: false,
+        antiscam: false,
+        antitag: false,
+        banstick: false,
+        bannedStickerHashes: [],
+        welcome2: false,
+        slowmodeSec: 0,
+        mutedUsers: {},
         antigm: false,
         antigroupstatus: false,
         antimod: false,
@@ -777,6 +1204,12 @@ class StoreManager {
     }
     if (!Array.isArray(this.data.groupConfigs[groupJid].authorizedAdmins)) {
       this.data.groupConfigs[groupJid].authorizedAdmins = [];
+    }
+    if (!Array.isArray(this.data.groupConfigs[groupJid].bannedStickerHashes)) {
+      this.data.groupConfigs[groupJid].bannedStickerHashes = [];
+    }
+    if (!this.data.groupConfigs[groupJid].mutedUsers || typeof this.data.groupConfigs[groupJid].mutedUsers !== 'object') {
+      this.data.groupConfigs[groupJid].mutedUsers = {};
     }
     if (!this.data.groupConfigs[groupJid].warnLimit) {
       this.data.groupConfigs[groupJid].warnLimit = 3;
@@ -879,6 +1312,18 @@ class StoreManager {
   public resetWarnings(userJid: string): void {
     delete this.data.warnings[userJid];
     this.save();
+  }
+
+  public clearWarningsBulk(userJids: string[]): number {
+    let cleared = 0;
+    for (const j of userJids) {
+      if (j in this.data.warnings) {
+        delete this.data.warnings[j];
+        cleared++;
+      }
+    }
+    if (cleared > 0) this.save();
+    return cleared;
   }
 
   public addMemory(jid: string, text: string): string[] {
@@ -1573,9 +2018,1077 @@ class StoreManager {
         return true;
       }
       return false;
-    } catch (e: any) {
-      console.error('Failed to restore backup snapshot:', e);
+    } catch {
       return false;
+    }
+  }
+
+  // =========================================================================
+  // 🤖 MULTI-BOT INSTANCE CONFIGS, LOGS & DEPLOYMENTS
+  // =========================================================================
+  public getBotInstanceConfig(sessionId: string): BotInstanceConfig {
+    const s = this.data.settings;
+    if (!this.data.botConfigs) this.data.botConfigs = {};
+    const existing = this.data.botConfigs[sessionId];
+    const baseWelcome =
+      s.welcomeMessage ||
+      `Assalam o Alaikum! Welcome to ${s.botName}. Send ${s.prefix || '.'}menu to explore commands.`;
+    return {
+      sessionId,
+      botName: existing?.botName || s.botName,
+      botBio: existing?.botBio ?? s.botBio ?? '',
+      prefix: existing?.prefix || s.prefix || '.',
+      language: existing?.language || s.language || 'Roman Urdu',
+      personality: existing?.personality || s.personality || 'friendly',
+      botMode: existing?.botMode || s.botMode || 'public',
+      presenceMode: existing?.presenceMode || s.presenceMode || 'available',
+      menuImage: existing?.menuImage ?? '',
+      menuTitle: existing?.menuTitle ?? '',
+      aiEnabled: existing?.aiEnabled ?? this.data.aiMode,
+      typingIndicator: existing?.typingIndicator ?? Boolean(s.typingIndicator),
+      autoRead: existing?.autoRead ?? Boolean(s.autoRead),
+      autoReact: existing?.autoReact ?? Boolean(s.autoReact),
+      autoReactMode: existing?.autoReactMode || s.autoReactMode || 'all',
+      autoReactStyle: existing?.autoReactStyle || s.autoReactStyle || 'vip',
+      autoReactEmojis: Array.isArray(existing?.autoReactEmojis)
+        ? existing.autoReactEmojis
+        : Array.isArray(s.autoReactEmojis)
+        ? s.autoReactEmojis
+        : ['🔥', '⚡', '👑', '💎', '✨', '🚀'],
+      antiDelete: existing?.antiDelete ?? Boolean(s.antiDelete),
+      antiVv: existing?.antiVv ?? Boolean(s.antiVv),
+      autoStatusView: existing?.autoStatusView ?? Boolean(s.autoStatusView),
+      autoStatusLike: existing?.autoStatusLike ?? Boolean(s.autoStatusLike),
+      statusLikeEmoji: existing?.statusLikeEmoji ?? (s.statusLikeEmoji || '💚'),
+      autoJoin: existing?.autoJoin ?? Boolean(s.autoJoin),
+      alwaysOnline: existing?.alwaysOnline ?? Boolean(s.alwaysOnline),
+      callMusic: existing?.callMusic ?? Boolean(s.callMusic),
+      callMusicTrackPath: existing?.callMusicTrackPath ?? '',
+      callMusicTrackTitle: existing?.callMusicTrackTitle ?? '',
+      callMusicGainDb: typeof existing?.callMusicGainDb === 'number' ? existing.callMusicGainDb : 10,
+      callMusicAutoReject: existing?.callMusicAutoReject ?? true,
+      maintenanceMode: existing?.maintenanceMode ?? Boolean(s.maintenanceMode),
+      welcomeMessage: existing?.welcomeMessage || baseWelcome,
+      updatedAt: existing?.updatedAt || new Date().toISOString(),
+    };
+  }
+
+  public updateBotInstanceConfig(
+    sessionId: string,
+    patch: Partial<BotInstanceConfig>
+  ): BotInstanceConfig {
+    if (!this.data.botConfigs) this.data.botConfigs = {};
+    const current = this.getBotInstanceConfig(sessionId);
+    const sanitizedPatch: Record<string, any> = {};
+    const allowedKeys: Array<keyof BotInstanceConfig> = [
+      'botName',
+      'botBio',
+      'prefix',
+      'language',
+      'personality',
+      'botMode',
+      'presenceMode',
+      'menuImage',
+      'menuTitle',
+      'aiEnabled',
+      'typingIndicator',
+      'autoRead',
+      'autoReact',
+      'autoReactMode',
+      'autoReactStyle',
+      'autoReactEmojis',
+      'antiDelete',
+      'antiVv',
+      'autoStatusView',
+      'autoStatusLike',
+      'statusLikeEmoji',
+      'autoJoin',
+      'alwaysOnline',
+      'callMusic',
+      'callMusicTrackPath',
+      'callMusicTrackTitle',
+      'callMusicGainDb',
+      'callMusicAutoReject',
+      'maintenanceMode',
+      'welcomeMessage',
+    ];
+    for (const key of allowedKeys) {
+      if (patch[key] !== undefined) {
+        sanitizedPatch[key] = patch[key];
+      }
+    }
+    // Explicitly strip immutable global keys in case caller passed them
+    delete sanitizedPatch.channelJid;
+    delete sanitizedPatch.channelInviteCode;
+    delete sanitizedPatch.channelName;
+    delete sanitizedPatch.ownerNumber;
+
+    const updated: BotInstanceConfig = {
+      ...current,
+      ...sanitizedPatch,
+      sessionId,
+      botName:
+        typeof sanitizedPatch.botName === 'string' && sanitizedPatch.botName.trim().length >= 2
+          ? sanitizedPatch.botName.trim().slice(0, 40)
+          : current.botName,
+      prefix:
+        typeof sanitizedPatch.prefix === 'string' && sanitizedPatch.prefix.trim()
+          ? sanitizedPatch.prefix.trim().slice(0, 3)
+          : current.prefix || '.',
+      updatedAt: new Date().toISOString(),
+    };
+    this.data.botConfigs[sessionId] = updated;
+    this.save(true, true);
+    return updated;
+  }
+
+  public getEffectiveSettingsForSession(
+    sessionId?: string
+  ): BotSettings & { aiEnabled: boolean; welcomeMessage: string } {
+    const base = this.data.settings;
+    if (!sessionId || !this.data.botConfigs?.[sessionId]) {
+      return {
+        ...base,
+        autoReactMode: base.autoReactMode || 'all',
+        autoReactStyle: base.autoReactStyle || 'vip',
+        autoReactEmojis: base.autoReactEmojis || ['🔥', '⚡', '👑', '💎', '✨', '🚀'],
+        callMusicGainDb: base.callMusicGainDb ?? 10,
+        callMusicAutoReject: base.callMusicAutoReject ?? true,
+        aiEnabled: this.data.aiMode,
+        welcomeMessage:
+          base.welcomeMessage ||
+          `Assalam o Alaikum! Welcome to ${base.botName}. Send ${base.prefix || '.'}menu to explore commands.`,
+      };
+    }
+    const inst = this.data.botConfigs[sessionId];
+    return {
+      ...base,
+      botName: inst.botName || base.botName,
+      botBio: inst.botBio !== undefined ? inst.botBio : base.botBio,
+      prefix: inst.prefix || base.prefix,
+      language: inst.language || base.language,
+      personality: inst.personality || base.personality,
+      botMode: inst.botMode || base.botMode,
+      presenceMode: inst.presenceMode || base.presenceMode,
+      menuImage: inst.menuImage ? inst.menuImage : base.menuImage,
+      menuTitle: inst.menuTitle ? inst.menuTitle : inst.botName || base.menuTitle,
+      typingIndicator: inst.typingIndicator ?? base.typingIndicator,
+      autoRead: inst.autoRead ?? base.autoRead,
+      autoReact: inst.autoReact ?? base.autoReact,
+      autoReactMode: inst.autoReactMode || base.autoReactMode || 'all',
+      autoReactStyle: inst.autoReactStyle || base.autoReactStyle || 'vip',
+      autoReactEmojis: Array.isArray(inst.autoReactEmojis)
+        ? inst.autoReactEmojis
+        : base.autoReactEmojis || ['🔥', '⚡', '👑', '💎', '✨', '🚀'],
+      antiDelete: inst.antiDelete ?? base.antiDelete,
+      antiVv: inst.antiVv ?? base.antiVv,
+      autoStatusView: inst.autoStatusView ?? base.autoStatusView,
+      autoStatusLike: inst.autoStatusLike ?? base.autoStatusLike,
+      statusLikeEmoji: inst.statusLikeEmoji || base.statusLikeEmoji,
+      autoJoin: inst.autoJoin ?? base.autoJoin,
+      alwaysOnline: inst.alwaysOnline ?? base.alwaysOnline,
+      callMusic: inst.callMusic ?? base.callMusic,
+      callMusicTrackPath: inst.callMusicTrackPath || '',
+      callMusicTrackTitle: inst.callMusicTrackTitle || '',
+      callMusicGainDb: typeof inst.callMusicGainDb === 'number' ? inst.callMusicGainDb : 10,
+      callMusicAutoReject: inst.callMusicAutoReject ?? true,
+      maintenanceMode: inst.maintenanceMode ?? base.maintenanceMode,
+      aiEnabled: inst.aiEnabled ?? this.data.aiMode,
+      welcomeMessage:
+        inst.welcomeMessage ||
+        base.welcomeMessage ||
+        `Assalam o Alaikum! Welcome to ${inst.botName || base.botName}. Send ${
+          inst.prefix || base.prefix || '.'
+        }menu to explore commands.`,
+      // Lock official newsletter/channel fields strictly to platform-level defaults
+      channelJid: base.channelJid,
+      channelInviteCode: base.channelInviteCode,
+      channelName: base.channelName,
+      ownerNumber: base.ownerNumber,
+    };
+  }
+
+  public addDeploymentHistory(entry: Omit<DeploymentHistoryEntry, 'id' | 'timestamp'>): DeploymentHistoryEntry {
+    if (!this.data.deploymentHistory) this.data.deploymentHistory = [];
+    const item: DeploymentHistoryEntry = {
+      id: `dep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    this.data.deploymentHistory.unshift(item);
+    if (this.data.deploymentHistory.length > 150) {
+      this.data.deploymentHistory = this.data.deploymentHistory.slice(0, 150);
+    }
+    this.save();
+    return item;
+  }
+
+  public getDeploymentHistory(sessionId?: string): DeploymentHistoryEntry[] {
+    const all = this.data.deploymentHistory || [];
+    return sessionId ? all.filter((d) => d.sessionId === sessionId) : all;
+  }
+
+  public addSessionConnectionLog(
+    sessionId: string,
+    level: SessionConnectionLog['level'],
+    message: string
+  ) {
+    if (!this.data.sessionConnectionLogs) this.data.sessionConnectionLogs = {};
+    if (!this.data.sessionConnectionLogs[sessionId]) {
+      this.data.sessionConnectionLogs[sessionId] = [];
+    }
+    this.data.sessionConnectionLogs[sessionId].unshift({
+      id: `slog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      sessionId,
+      level,
+      message,
+      timestamp: new Date().toISOString(),
+    });
+    if (this.data.sessionConnectionLogs[sessionId].length > 80) {
+      this.data.sessionConnectionLogs[sessionId] = this.data.sessionConnectionLogs[sessionId].slice(0, 80);
+    }
+    this.save();
+  }
+
+  public getSessionConnectionLogs(sessionId?: string): SessionConnectionLog[] {
+    if (!this.data.sessionConnectionLogs) return [];
+    if (sessionId) return this.data.sessionConnectionLogs[sessionId] || [];
+    return Object.values(this.data.sessionConnectionLogs)
+      .flat()
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 100);
+  }
+
+  // =========================================================================
+  // ⚙️ AUTOMATION STUDIO (WORKFLOWS)
+  // =========================================================================
+  public getWorkflows(): WorkflowItem[] {
+    if (!this.data.workflows) this.data.workflows = [...DEFAULT_WORKFLOWS];
+    return this.data.workflows;
+  }
+
+  public upsertWorkflow(
+    wf: Partial<WorkflowItem> & Pick<WorkflowItem, 'name' | 'triggerType' | 'actionType' | 'actionPayload'>
+  ): WorkflowItem {
+    if (!this.data.workflows) this.data.workflows = [...DEFAULT_WORKFLOWS];
+    if (wf.id) {
+      const idx = this.data.workflows.findIndex((w) => w.id === wf.id);
+      if (idx >= 0) {
+        this.data.workflows[idx] = {
+          ...this.data.workflows[idx],
+          ...wf,
+        };
+        this.save(true, true);
+        return this.data.workflows[idx];
+      }
+    }
+    const created: WorkflowItem = {
+      id: `wf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: wf.name.trim(),
+      description: (wf.description || '').trim(),
+      enabled: wf.enabled ?? true,
+      triggerType: wf.triggerType,
+      triggerValue: (wf.triggerValue || '').trim(),
+      conditionType: wf.conditionType || 'always',
+      conditionValue: (wf.conditionValue || '').trim(),
+      actionType: wf.actionType,
+      actionPayload: wf.actionPayload,
+      runCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.workflows.unshift(created);
+    this.save(true, true);
+    return created;
+  }
+
+  public toggleWorkflow(id: string, enabled?: boolean): WorkflowItem | undefined {
+    const wf = this.getWorkflows().find((w) => w.id === id);
+    if (!wf) return undefined;
+    wf.enabled = typeof enabled === 'boolean' ? enabled : !wf.enabled;
+    this.save(true, true);
+    return wf;
+  }
+
+  public deleteWorkflow(id: string): boolean {
+    const before = this.getWorkflows().length;
+    this.data.workflows = this.getWorkflows().filter((w) => w.id !== id);
+    if (this.data.workflows.length !== before) {
+      this.save(true, true);
+      return true;
+    }
+    return false;
+  }
+
+  public recordWorkflowExecution(
+    wf: WorkflowItem,
+    targetJid: string,
+    status: WorkflowExecutionLog['status'],
+    outputPreview: string
+  ) {
+    if (!this.data.workflowExecutions) this.data.workflowExecutions = [];
+    wf.runCount = (wf.runCount || 0) + 1;
+    wf.lastRunAt = new Date().toISOString();
+    this.data.workflowExecutions.unshift({
+      id: `wfexec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      workflowId: wf.id,
+      workflowName: wf.name,
+      targetJid,
+      triggerType: wf.triggerType,
+      status,
+      outputPreview: outputPreview.slice(0, 140),
+      timestamp: wf.lastRunAt,
+    });
+    if (this.data.workflowExecutions.length > 150) {
+      this.data.workflowExecutions = this.data.workflowExecutions.slice(0, 150);
+    }
+    this.save();
+  }
+
+  public getWorkflowExecutions(): WorkflowExecutionLog[] {
+    return this.data.workflowExecutions || [];
+  }
+
+  // =========================================================================
+  // 🧩 PLUGIN MARKETPLACE
+  // =========================================================================
+  public getPlugins(): PluginItem[] {
+    if (!this.data.plugins || this.data.plugins.length === 0) {
+      this.data.plugins = [...DEFAULT_PLUGINS];
+    }
+    return this.data.plugins;
+  }
+
+  public installPlugin(id: string, installed: boolean): PluginItem | undefined {
+    const plugin = this.getPlugins().find((p) => p.id === id);
+    if (!plugin) return undefined;
+    if (!plugin.trusted) return undefined;
+    plugin.installed = installed;
+    if (!installed) {
+      plugin.enabled = false;
+    } else {
+      plugin.installCount = (plugin.installCount || 0) + 1;
+    }
+    this.syncPluginToBotSettings(plugin);
+    this.addAuditLog('Platform', installed ? 'PLUGIN_INSTALL' : 'PLUGIN_UNINSTALL', `${plugin.name} v${plugin.version}`, 'SUCCESS');
+    this.save(true, true);
+    return plugin;
+  }
+
+  public togglePlugin(id: string, enabled?: boolean): PluginItem | undefined {
+    const plugin = this.getPlugins().find((p) => p.id === id);
+    if (!plugin || !plugin.installed) return undefined;
+    plugin.enabled = typeof enabled === 'boolean' ? enabled : !plugin.enabled;
+    this.syncPluginToBotSettings(plugin);
+    this.addAuditLog('Platform', 'PLUGIN_TOGGLE', `${plugin.name} ${plugin.enabled ? 'ENABLED' : 'DISABLED'}`, 'SUCCESS');
+    this.save(true, true);
+    return plugin;
+  }
+
+  public updatePluginPermissions(id: string, granted: PluginPermission[]): PluginItem | undefined {
+    const plugin = this.getPlugins().find((p) => p.id === id);
+    if (!plugin) return undefined;
+    plugin.grantedPermissions = granted.filter((g) => plugin.permissions.includes(g));
+    this.save(true, true);
+    return plugin;
+  }
+
+  public upgradePluginVersion(id: string): PluginItem | undefined {
+    const plugin = this.getPlugins().find((p) => p.id === id);
+    if (!plugin) return undefined;
+    plugin.version = plugin.latestVersion;
+    plugin.updateAvailable = false;
+    this.addAuditLog('Platform', 'PLUGIN_UPDATE', `Updated ${plugin.name} to v${plugin.version}`, 'SUCCESS');
+    this.save(true, true);
+    return plugin;
+  }
+
+  public upsertPluginListing(item: Partial<PluginItem> & Pick<PluginItem, 'name' | 'description' | 'category'>): PluginItem {
+    const list = this.getPlugins();
+    if (item.id) {
+      const idx = list.findIndex((p) => p.id === item.id);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...item };
+        this.save(true, true);
+        return list[idx];
+      }
+    }
+    const created: PluginItem = {
+      id: `plugin-${Date.now().toString(36)}`,
+      name: item.name,
+      description: item.description,
+      category: item.category,
+      version: item.version || '1.0.0',
+      latestVersion: item.latestVersion || item.version || '1.0.0',
+      developer: item.developer || 'SUFYAN-X-IK Verified',
+      installed: false,
+      enabled: false,
+      trusted: item.trusted ?? true,
+      permissions: item.permissions || ['read_messages', 'send_replies'],
+      grantedPermissions: item.permissions || ['read_messages', 'send_replies'],
+      updateAvailable: false,
+      installCount: 0,
+    };
+    list.unshift(created);
+    this.save(true, true);
+    return created;
+  }
+
+  private syncPluginToBotSettings(plugin: PluginItem) {
+    if (plugin.id === 'plugin-antidelete-shield') {
+      this.data.settings.antiDelete = plugin.installed && plugin.enabled;
+    } else if (plugin.id === 'plugin-status-reactor') {
+      this.data.settings.autoStatusView = plugin.installed && plugin.enabled;
+    } else if (plugin.id === 'plugin-antivv-vault' && plugin.installed && !plugin.enabled) {
+      this.data.settings.antiVv = false;
+    }
+  }
+
+  // =========================================================================
+  // 🧪 BOT LAB (ISOLATED SANDBOX)
+  // =========================================================================
+  public getBotLabConfigs(): BotLabTestConfig[] {
+    return this.data.botLabConfigs || [];
+  }
+
+  public saveBotLabConfig(cfg: Omit<BotLabTestConfig, 'id' | 'savedAt'>): BotLabTestConfig {
+    if (!this.data.botLabConfigs) this.data.botLabConfigs = [];
+    const created: BotLabTestConfig = {
+      id: `lab-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      savedAt: new Date().toISOString(),
+      ...cfg,
+    };
+    this.data.botLabConfigs.unshift(created);
+    if (this.data.botLabConfigs.length > 30) {
+      this.data.botLabConfigs = this.data.botLabConfigs.slice(0, 30);
+    }
+    this.save(true, true);
+    return created;
+  }
+
+  public deleteBotLabConfig(id: string): boolean {
+    if (!this.data.botLabConfigs) return false;
+    const before = this.data.botLabConfigs.length;
+    this.data.botLabConfigs = this.data.botLabConfigs.filter((c) => c.id !== id);
+    if (this.data.botLabConfigs.length !== before) {
+      this.save(true, true);
+      return true;
+    }
+    return false;
+  }
+
+  public addBotLabLog(entry: Omit<BotLabRunLog, 'id' | 'timestamp'>): BotLabRunLog {
+    if (!this.data.botLabLogs) this.data.botLabLogs = [];
+    const item: BotLabRunLog = {
+      id: `lablog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      timestamp: new Date().toISOString(),
+      ...entry,
+    };
+    this.data.botLabLogs.unshift(item);
+    if (this.data.botLabLogs.length > 50) {
+      this.data.botLabLogs = this.data.botLabLogs.slice(0, 50);
+    }
+    this.save();
+    return item;
+  }
+
+  public getBotLabLogs(): BotLabRunLog[] {
+    return this.data.botLabLogs || [];
+  }
+
+  // =========================================================================
+  // 🌐 COMMUNITY, MODERATION & SUPPORT TICKETS
+  // =========================================================================
+  public getCommunityPosts(): CommunityPost[] {
+    if (!this.data.communityPosts || this.data.communityPosts.length === 0) {
+      this.data.communityPosts = [...DEFAULT_COMMUNITY_POSTS];
+    }
+    return this.data.communityPosts;
+  }
+
+  public createCommunityPost(
+    post: Omit<CommunityPost, 'id' | 'likes' | 'comments' | 'createdAt'>
+  ): CommunityPost {
+    if (!this.data.communityPosts) this.data.communityPosts = [...DEFAULT_COMMUNITY_POSTS];
+    const created: CommunityPost = {
+      id: `post-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      likes: 0,
+      comments: [],
+      createdAt: new Date().toISOString(),
+      ...post,
+    };
+    this.data.communityPosts.unshift(created);
+    this.save(true, true);
+    return created;
+  }
+
+  public deleteCommunityPost(id: string): boolean {
+    const before = this.getCommunityPosts().length;
+    this.data.communityPosts = this.getCommunityPosts().filter((p) => p.id !== id);
+    if (this.data.communityPosts.length !== before) {
+      this.save(true, true);
+      return true;
+    }
+    return false;
+  }
+
+  public likeCommunityPost(id: string): CommunityPost | undefined {
+    const post = this.getCommunityPosts().find((p) => p.id === id);
+    if (!post) return undefined;
+    post.likes = (post.likes || 0) + 1;
+    this.save(true, true);
+    return post;
+  }
+
+  public addCommunityComment(
+    postId: string,
+    authorName: string,
+    authorHandle: string,
+    text: string
+  ): CommunityPost | undefined {
+    const post = this.getCommunityPosts().find((p) => p.id === postId);
+    if (!post) return undefined;
+    post.comments.push({
+      id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      authorName,
+      authorHandle,
+      text: text.trim(),
+      createdAt: new Date().toISOString(),
+    });
+    this.save(true, true);
+    return post;
+  }
+
+  public reportCommunityPost(postId: string, reason: string, reportedBy: string): CommunityReport | undefined {
+    const post = this.getCommunityPosts().find((p) => p.id === postId);
+    if (!post) return undefined;
+    if (!this.data.communityReports) this.data.communityReports = [];
+    const rep: CommunityReport = {
+      id: `rep-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      postId,
+      postTitle: post.title,
+      reason: reason.trim(),
+      reportedBy,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+    this.data.communityReports.unshift(rep);
+    this.addAuditLog('Community', 'POST_REPORTED', `Post "${post.title}" reported by ${reportedBy}`, 'WARN');
+    this.save(true, true);
+    return rep;
+  }
+
+  public getCommunityReports(): CommunityReport[] {
+    return this.data.communityReports || [];
+  }
+
+  public resolveCommunityReport(reportId: string, status: 'resolved' | 'dismissed', removePost = false): boolean {
+    const rep = this.getCommunityReports().find((r) => r.id === reportId);
+    if (!rep) return false;
+    rep.status = status;
+    if (removePost) {
+      this.deleteCommunityPost(rep.postId);
+    }
+    this.save(true, true);
+    return true;
+  }
+
+  public getSupportTickets(userId?: string): SupportTicket[] {
+    const all = this.data.supportTickets || [];
+    return userId ? all.filter((t) => t.userId === userId) : all;
+  }
+
+  public createSupportTicket(params: {
+    userId: string;
+    userName: string;
+    subject: string;
+    category: SupportTicket['category'];
+    priority: SupportTicket['priority'];
+    message: string;
+  }): SupportTicket {
+    if (!this.data.supportTickets) this.data.supportTickets = [];
+    const now = new Date().toISOString();
+    const ticket: SupportTicket = {
+      id: `tkt-${Date.now().toString(36).toUpperCase()}`,
+      userId: params.userId,
+      userName: params.userName,
+      subject: params.subject.trim(),
+      category: params.category,
+      priority: params.priority,
+      status: 'open',
+      replies: [
+        {
+          id: `trep-${Date.now()}`,
+          sender: 'user',
+          senderName: params.userName,
+          message: params.message.trim(),
+          timestamp: now,
+        },
+      ],
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.supportTickets.unshift(ticket);
+    this.save(true, true);
+    return ticket;
+  }
+
+  public replySupportTicket(
+    ticketId: string,
+    sender: 'user' | 'admin',
+    senderName: string,
+    message: string,
+    newStatus?: SupportTicket['status']
+  ): SupportTicket | undefined {
+    const ticket = this.getSupportTickets().find((t) => t.id === ticketId);
+    if (!ticket) return undefined;
+    const now = new Date().toISOString();
+    ticket.replies.push({
+      id: `trep-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      sender,
+      senderName,
+      message: message.trim(),
+      timestamp: now,
+    });
+    if (newStatus) ticket.status = newStatus;
+    else if (sender === 'admin' && ticket.status === 'open') ticket.status = 'in_progress';
+    ticket.updatedAt = now;
+    this.save(true, true);
+    return ticket;
+  }
+
+  // =========================================================================
+  // 🔐 USER ACCOUNTS, SECURITY CENTER & SUBSCRIPTIONS
+  // =========================================================================
+  private hashPasswordScrypt(password: string, salt: string): string {
+    return crypto.scryptSync(password, salt, 32).toString('hex');
+  }
+
+  public toPublicUser(u: StoredPlatformUser): PlatformUserPublic {
+    return {
+      id: u.id,
+      name: u.name,
+      handle: u.handle,
+      email: u.email,
+      role: u.role,
+      plan: u.plan,
+      suspended: u.suspended,
+      bio: u.bio,
+      avatarUrl: u.avatarUrl,
+      showcaseTitle: u.showcaseTitle,
+      preferredLanguage: u.preferredLanguage,
+      createdAt: u.createdAt,
+      lastLoginAt: u.lastLoginAt,
+    };
+  }
+
+  public registerPlatformUser(params: {
+    name: string;
+    email: string;
+    password: string;
+    handle?: string;
+  }): { user?: PlatformUserPublic; error?: string } {
+    if (!this.data.platformUsers) this.data.platformUsers = {};
+    const cleanEmail = params.email.trim().toLowerCase();
+    const exists = Object.values(this.data.platformUsers).some((u) => u.email === cleanEmail);
+    if (exists) return { error: 'An account with this email already exists.' };
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const id = `usr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const rawHandle = (params.handle || params.name).toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 18) || 'sayron_user';
+    const now = new Date().toISOString();
+    const user: StoredPlatformUser = {
+      id,
+      name: params.name.trim(),
+      handle: `@${rawHandle}`,
+      email: cleanEmail,
+      passwordSalt: salt,
+      passwordHash: this.hashPasswordScrypt(params.password, salt),
+      role: 'user',
+      plan: 'free',
+      suspended: false,
+      bio: 'SAYRON MD Bot Architect',
+      avatarUrl: '/src/assets/images/sayron_ai_core_anime_1795533746698.jpg',
+      showcaseTitle: `${params.name.trim()} • SAYRON MD Node`,
+      preferredLanguage: 'Roman Urdu',
+      createdAt: now,
+      lastLoginAt: now,
+    };
+    this.data.platformUsers[id] = user;
+    this.addAuditLog('Auth', 'USER_REGISTER', `New account registered: ${cleanEmail}`, 'SUCCESS');
+    this.save(true, true);
+    return { user: this.toPublicUser(user) };
+  }
+
+  public authenticatePlatformUser(
+    email: string,
+    password: string,
+    ip: string,
+    userAgent: string
+  ): { user?: PlatformUserPublic; token?: string; error?: string } {
+    if (!this.data.platformUsers) this.data.platformUsers = {};
+    const cleanEmail = email.trim().toLowerCase();
+    const user = Object.values(this.data.platformUsers).find((u) => u.email === cleanEmail);
+    if (!user) {
+      this.addLoginAttempt(ip, userAgent, false, `Unknown email: ${cleanEmail}`);
+      return { error: 'Invalid email or password.' };
+    }
+    if (user.suspended) {
+      this.addLoginAttempt(ip, userAgent, false, `Suspended account login: ${cleanEmail}`);
+      return { error: 'This account is suspended. Contact Support Center.' };
+    }
+    const candidateHash = this.hashPasswordScrypt(password, user.passwordSalt);
+    const match = crypto.timingSafeEqual(
+      Buffer.from(candidateHash, 'hex'),
+      Buffer.from(user.passwordHash, 'hex')
+    );
+    if (!match) {
+      this.addLoginAttempt(ip, userAgent, false, `Wrong password for ${cleanEmail}`);
+      this.addSecurityAlert('warning', 'Failed Sign-In Attempt', `Failed password attempt for ${cleanEmail} from ${ip}`);
+      return { error: 'Invalid email or password.' };
+    }
+    user.lastLoginAt = new Date().toISOString();
+    const token = `ust_${crypto.randomBytes(24).toString('hex')}`;
+    if (!this.data.userAuthSessions) this.data.userAuthSessions = {};
+    this.data.userAuthSessions[token] = {
+      token,
+      userId: user.id,
+      ip,
+      userAgent: userAgent.slice(0, 120),
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    this.addLoginAttempt(ip, userAgent, true, `User sign-in: ${cleanEmail}`);
+    this.save(true, true);
+    return { user: this.toPublicUser(user), token };
+  }
+
+  public getUserBySessionToken(token?: string): PlatformUserPublic | null {
+    if (!token || !this.data.userAuthSessions) return null;
+    const sess = this.data.userAuthSessions[token];
+    if (!sess) return null;
+    if (Date.parse(sess.expiresAt) < Date.now()) {
+      delete this.data.userAuthSessions[token];
+      this.save();
+      return null;
+    }
+    const u = this.data.platformUsers?.[sess.userId];
+    if (!u || u.suspended) return null;
+    return this.toPublicUser(u);
+  }
+
+  public updatePlatformUserProfile(
+    userId: string,
+    patch: Partial<Pick<PlatformUserPublic, 'name' | 'handle' | 'bio' | 'avatarUrl' | 'showcaseTitle' | 'preferredLanguage'>>
+  ): PlatformUserPublic | null {
+    const u = this.data.platformUsers?.[userId];
+    if (!u) return null;
+    if (patch.name) u.name = patch.name.trim().slice(0, 50);
+    if (patch.handle) {
+      const cleanH = patch.handle.replace(/^@+/, '').replace(/[^a-zA-Z0-9_]/g, '').slice(0, 20);
+      if (cleanH) u.handle = `@${cleanH}`;
+    }
+    if (patch.bio !== undefined) u.bio = patch.bio.slice(0, 240);
+    if (patch.avatarUrl) u.avatarUrl = patch.avatarUrl;
+    if (patch.showcaseTitle !== undefined) u.showcaseTitle = patch.showcaseTitle.slice(0, 80);
+    if (patch.preferredLanguage) u.preferredLanguage = patch.preferredLanguage;
+    this.save(true, true);
+    return this.toPublicUser(u);
+  }
+
+  public listPlatformUsers(): PlatformUserPublic[] {
+    return Object.values(this.data.platformUsers || {}).map((u) => this.toPublicUser(u));
+  }
+
+  public setPlatformUserSuspension(userId: string, suspended: boolean): PlatformUserPublic | null {
+    const u = this.data.platformUsers?.[userId];
+    if (!u) return null;
+    u.suspended = suspended;
+    if (suspended && this.data.userAuthSessions) {
+      for (const [tk, sess] of Object.entries(this.data.userAuthSessions)) {
+        if (sess.userId === userId) delete this.data.userAuthSessions[tk];
+      }
+    }
+    this.addAuditLog('Admin', suspended ? 'ACCOUNT_SUSPEND' : 'ACCOUNT_RESTORE', `${u.email}`, suspended ? 'WARN' : 'SUCCESS');
+    this.save(true, true);
+    return this.toPublicUser(u);
+  }
+
+  public getActiveUserAuthSessions(userId?: string): Array<Omit<StoredUserSession, 'token'> & { tokenId: string }> {
+    const entries = Object.values(this.data.userAuthSessions || {});
+    const now = Date.now();
+    return entries
+      .filter((s) => Date.parse(s.expiresAt) > now && (!userId || s.userId === userId))
+      .map((s) => ({
+        tokenId: `${s.token.slice(0, 8)}...${s.token.slice(-4)}`,
+        userId: s.userId,
+        ip: s.ip,
+        userAgent: s.userAgent,
+        createdAt: s.createdAt,
+        expiresAt: s.expiresAt,
+      }));
+  }
+
+  public revokeUserSessionByPrefix(tokenIdMask: string): boolean {
+    if (!this.data.userAuthSessions) return false;
+    const prefix = tokenIdMask.split('...')[0];
+    if (!prefix) return false;
+    for (const key of Object.keys(this.data.userAuthSessions)) {
+      if (key.startsWith(prefix)) {
+        delete this.data.userAuthSessions[key];
+        this.save(true, true);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public logoutUserToken(token: string) {
+    if (this.data.userAuthSessions?.[token]) {
+      delete this.data.userAuthSessions[token];
+      this.save(true, true);
+    }
+  }
+
+  public createApiKey(userId: string, name: string, scopes: string[]): { record: UserApiKeyRecord; plaintextKey: string } {
+    if (!this.data.userApiKeys) this.data.userApiKeys = [];
+    const raw = `sk_sayron_${crypto.randomBytes(20).toString('hex')}`;
+    const keyHash = crypto.createHash('sha256').update(raw).digest('hex');
+    const rec: StoredApiKey = {
+      id: `key-${Date.now().toString(36)}`,
+      userId,
+      name: name.trim() || 'Workspace Key',
+      prefix: `${raw.slice(0, 14)}••••${raw.slice(-4)}`,
+      keyHash,
+      scopes: scopes.length > 0 ? scopes : ['bots:read', 'workflows:run'],
+      createdAt: new Date().toISOString(),
+      revoked: false,
+    };
+    this.data.userApiKeys.unshift(rec);
+    this.addAuditLog('Security', 'API_KEY_CREATED', `Issued API key "${rec.name}" (${rec.prefix})`, 'SUCCESS');
+    this.save(true, true);
+    return {
+      record: {
+        id: rec.id,
+        name: rec.name,
+        prefix: rec.prefix,
+        scopes: rec.scopes,
+        createdAt: rec.createdAt,
+        lastUsedAt: rec.lastUsedAt,
+        revoked: rec.revoked,
+      },
+      plaintextKey: raw,
+    };
+  }
+
+  public listApiKeys(userId?: string): UserApiKeyRecord[] {
+    return (this.data.userApiKeys || [])
+      .filter((k) => !userId || k.userId === userId)
+      .map(({ keyHash: _h, userId: _u, ...pub }) => pub);
+  }
+
+  public revokeApiKey(id: string): boolean {
+    const k = (this.data.userApiKeys || []).find((x) => x.id === id);
+    if (!k) return false;
+    k.revoked = true;
+    this.addAuditLog('Security', 'API_KEY_REVOKED', `Revoked API key ${k.prefix}`, 'WARN');
+    this.save(true, true);
+    return true;
+  }
+
+  public addSecurityAlert(severity: SecurityAlert['severity'], title: string, details: string) {
+    if (!this.data.securityAlerts) this.data.securityAlerts = [];
+    this.data.securityAlerts.unshift({
+      id: `sec-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      severity,
+      title,
+      details,
+      timestamp: new Date().toISOString(),
+      acknowledged: false,
+    });
+    if (this.data.securityAlerts.length > 50) {
+      this.data.securityAlerts = this.data.securityAlerts.slice(0, 50);
+    }
+    this.save();
+  }
+
+  public getSecurityAlerts(): SecurityAlert[] {
+    return this.data.securityAlerts || [];
+  }
+
+  public acknowledgeSecurityAlert(id: string): boolean {
+    const a = (this.data.securityAlerts || []).find((x) => x.id === id);
+    if (!a) return false;
+    a.acknowledged = true;
+    this.save();
+    return true;
+  }
+
+  public getSlotLimits(): PlatformSlotLimits {
+    return this.data.slotLimits || { ...DEFAULT_SLOT_LIMITS };
+  }
+
+  public updateSlotLimits(patch: Partial<PlatformSlotLimits>): PlatformSlotLimits {
+    this.data.slotLimits = {
+      ...this.getSlotLimits(),
+      ...patch,
+    };
+    this.addAuditLog('Admin', 'SLOT_LIMITS_UPDATE', JSON.stringify(this.data.slotLimits), 'SUCCESS');
+    this.save(true, true);
+    return this.data.slotLimits;
+  }
+
+  public getSubscriptionRequests(userId?: string): SubscriptionRequest[] {
+    const all = this.data.subscriptionRequests || [];
+    return userId ? all.filter((r) => r.userId === userId) : all;
+  }
+
+  public createSubscriptionRequest(params: {
+    userId: string;
+    userName: string;
+    userEmail: string;
+    requestedPlan: PlanTier;
+    paymentMethod: string;
+    referenceCode: string;
+    notes: string;
+  }): SubscriptionRequest {
+    if (!this.data.subscriptionRequests) this.data.subscriptionRequests = [];
+    const now = new Date().toISOString();
+    const reqItem: SubscriptionRequest = {
+      id: `sub-${Date.now().toString(36).toUpperCase()}`,
+      userId: params.userId,
+      userName: params.userName,
+      userEmail: params.userEmail,
+      requestedPlan: params.requestedPlan,
+      paymentMethod: params.paymentMethod.trim(),
+      referenceCode: params.referenceCode.trim(),
+      notes: params.notes.trim(),
+      status: 'pending_verification',
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.data.subscriptionRequests.unshift(reqItem);
+    this.addAuditLog('Billing', 'UPGRADE_REQUESTED', `${params.userEmail} requested ${params.requestedPlan} (Ref: ${params.referenceCode})`, 'INFO' as any);
+    this.save(true, true);
+    return reqItem;
+  }
+
+  public resolveSubscriptionRequest(
+    requestId: string,
+    status: 'approved' | 'rejected',
+    adminNote?: string
+  ): SubscriptionRequest | undefined {
+    const reqItem = this.getSubscriptionRequests().find((r) => r.id === requestId);
+    if (!reqItem) return undefined;
+    reqItem.status = status;
+    reqItem.adminNote = adminNote;
+    reqItem.updatedAt = new Date().toISOString();
+    if (status === 'approved' && this.data.platformUsers?.[reqItem.userId]) {
+      this.data.platformUsers[reqItem.userId].plan = reqItem.requestedPlan;
+      if (reqItem.requestedPlan === 'premium' && this.data.platformUsers[reqItem.userId].role === 'user') {
+        this.data.platformUsers[reqItem.userId].role = 'premium';
+      }
+    }
+    this.addAuditLog('Admin', `SUBSCRIPTION_${status.toUpperCase()}`, `${reqItem.userEmail} -> ${reqItem.requestedPlan}`, status === 'approved' ? 'SUCCESS' : 'WARN');
+    this.save(true, true);
+    return reqItem;
+  }
+
+  public getBackupSchedule(): AutoBackupSchedule {
+    return (
+      this.data.backupSchedule || {
+        enabled: true,
+        intervalHours: 24,
+        encryptCredentials: true,
+      }
+    );
+  }
+
+  public updateBackupSchedule(patch: Partial<AutoBackupSchedule>): AutoBackupSchedule {
+    this.data.backupSchedule = {
+      ...this.getBackupSchedule(),
+      ...patch,
+    };
+    this.save(true, true);
+    return this.data.backupSchedule;
+  }
+
+  private getBackupEncryptionKey(): Buffer {
+    const secret =
+      process.env.SESSION_BACKUP_SECRET ||
+      process.env.ADMIN_PASSWORD ||
+      'sayron_md_default_aes_key_v10';
+    return crypto.createHash('sha256').update(secret).digest();
+  }
+
+  public exportEncryptedConfigBundle(): {
+    format: string;
+    encrypted: boolean;
+    iv: string;
+    tag: string;
+    payload: string;
+    createdAt: string;
+  } {
+    const safeSnapshot = {
+      exportedAt: new Date().toISOString(),
+      settings: this.data.settings,
+      aiConfig: this.data.aiConfig,
+      business: this.data.business,
+      customCommands: this.data.customCommands,
+      workflows: this.data.workflows,
+      botConfigs: this.data.botConfigs,
+      websiteConfig: this.data.websiteConfig,
+      slotLimits: this.data.slotLimits,
+    };
+    const key = this.getBackupEncryptionKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const encrypted = Buffer.concat([
+      cipher.update(JSON.stringify(safeSnapshot), 'utf8'),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    return {
+      format: 'SAYRON_MD_AES256_GCM_V1',
+      encrypted: true,
+      iv: iv.toString('hex'),
+      tag: tag.toString('hex'),
+      payload: encrypted.toString('base64'),
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  public importConfigBundle(bundle: any): { ok: boolean; error?: string } {
+    try {
+      let decoded: any = bundle;
+      if (bundle?.format === 'SAYRON_MD_AES256_GCM_V1' && bundle.encrypted && bundle.payload) {
+        const key = this.getBackupEncryptionKey();
+        const decipher = crypto.createDecipheriv(
+          'aes-256-gcm',
+          key,
+          Buffer.from(bundle.iv, 'hex')
+        );
+        decipher.setAuthTag(Buffer.from(bundle.tag, 'hex'));
+        const plain = Buffer.concat([
+          decipher.update(Buffer.from(bundle.payload, 'base64')),
+          decipher.final(),
+        ]).toString('utf8');
+        decoded = JSON.parse(plain);
+      }
+      if (!decoded || typeof decoded !== 'object') {
+        return { ok: false, error: 'Invalid backup bundle format.' };
+      }
+      if (decoded.settings) this.data.settings = { ...this.data.settings, ...decoded.settings };
+      if (decoded.aiConfig) this.data.aiConfig = { ...this.data.aiConfig, ...decoded.aiConfig };
+      if (decoded.business) this.data.business = { ...this.data.business, ...decoded.business };
+      if (decoded.customCommands) this.data.customCommands = decoded.customCommands;
+      if (Array.isArray(decoded.workflows)) this.data.workflows = decoded.workflows;
+      if (decoded.botConfigs) this.data.botConfigs = decoded.botConfigs;
+      if (decoded.websiteConfig) this.data.websiteConfig = { ...this.data.websiteConfig, ...decoded.websiteConfig };
+      this.addAuditLog('Backup', 'CONFIG_IMPORTED', 'Restored platform configuration bundle.', 'WARN');
+      this.save(true, true);
+      return { ok: true };
+    } catch (e: any) {
+      return { ok: false, error: e?.message || 'Decryption or parse failed.' };
     }
   }
 }

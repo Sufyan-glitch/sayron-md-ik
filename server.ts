@@ -22,6 +22,9 @@ async function startServer() {
   const { whatsappManager } = await import('./server_whatsapp.ts');
   const { resolveMenuImageBuffer } = await import('./server_commands.ts');
   const { adminRouter } = await import('./server_admin.ts');
+  const { platformRouter, adminPlatformRouter, resolveCurrentUser } = await import(
+    './server_platform.ts'
+  );
 
   const args = process.argv.slice(2);
   const portArgIdx = args.indexOf('--port');
@@ -59,8 +62,10 @@ async function startServer() {
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
   app.use('/uploads', express.static(path.join(process.cwd(), 'public', 'uploads'), { dotfiles: 'ignore' }));
 
-  // Mount Supreme Cyber Admin API
+  // Mount Supreme Cyber Admin API & Ultimate Platform API
+  app.use('/api/admin/platform', adminPlatformRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/platform', platformRouter);
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -82,6 +87,8 @@ async function startServer() {
       totalUsersCount: whatsappManager.getTotalUsersCount(),
       sessions: whatsappManager.getUserSessionsSummary(ownerToken, clientId),
       servers: whatsappManager.getClusterServersSummary(),
+      slotLimits: store.getSlotLimits(),
+      websiteConfig: store.getWebsiteConfig(),
       channelJid: s.channelJid,
       channelInviteCode: s.channelInviteCode,
       menuImage: s.menuImage,
@@ -99,11 +106,60 @@ async function startServer() {
     res.status(404).send('Menu image not found');
   });
 
-  app.get('/api/music/playlist', (_req, res) => {
+  app.get('/api/music/playlist', (req, res) => {
+    const basePlaylist = store.getSongs();
+    const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : '';
+    const ownerToken = typeof req.query.ownerToken === 'string' ? req.query.ownerToken : '';
+    const callTracks: typeof basePlaylist = [];
+
+    if (clientId || ownerToken) {
+      try {
+        const owned = whatsappManager.getUserSessionsSummary(ownerToken || undefined, clientId || undefined);
+        for (const sess of owned) {
+          const cfg = store.getEffectiveSettingsForSession(sess.sessionId);
+          if (cfg.callMusicTrackPath && fs.existsSync(cfg.callMusicTrackPath)) {
+            callTracks.push({
+              id: `calltrack-${sess.sessionId}`,
+              title: `📞 ${cfg.callMusicTrackTitle || 'Tagged Call Song'} (+${cfg.callMusicGainDb ?? 10}dB)`,
+              artist: `${cfg.botName || 'SAYRON MD'} • Call Music`,
+              audioUrl: `/api/music/call-track/audio/${encodeURIComponent(sess.sessionId)}?clientId=${encodeURIComponent(clientId)}&ownerToken=${encodeURIComponent(ownerToken)}&t=${encodeURIComponent(cfg.callMusicTrackTitle || '1')}`,
+              coverUrl: '/sayron_md_banner.jpg',
+              duration: 'Boosted',
+              category: 'Call Music 🔥',
+            });
+          }
+        }
+      } catch {
+        // ignore session lookup errors
+      }
+    }
+
     res.json({
       ok: true,
-      playlist: store.getSongs(),
+      playlist: [...callTracks, ...basePlaylist],
     });
+  });
+
+  app.get('/api/music/call-track/audio/:sessionId', (req, res) => {
+    const sid = String(req.params.sessionId || '').trim();
+    const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : undefined;
+    const ownerToken = typeof req.query.ownerToken === 'string' ? req.query.ownerToken : undefined;
+    if (!sid || (!clientId && !ownerToken)) {
+      return res.status(403).json({ error: 'Unauthorized' });
+    }
+    const owned = whatsappManager.getUserSessionsSummary(ownerToken, clientId);
+    if (!owned.some((s) => s.sessionId === sid)) {
+      return res.status(403).json({ error: 'Session access denied' });
+    }
+    const cfg = store.getEffectiveSettingsForSession(sid);
+    const callDir = path.resolve(process.cwd(), '.data', 'call_music');
+    const resolvedTrack = cfg.callMusicTrackPath ? path.resolve(cfg.callMusicTrackPath) : '';
+    if (!resolvedTrack || !resolvedTrack.startsWith(callDir + path.sep) || !fs.existsSync(resolvedTrack)) {
+      return res.status(404).json({ error: 'Call music track not found' });
+    }
+    res.setHeader('Content-Type', 'audio/mpeg');
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.sendFile(resolvedTrack);
   });
 
   // Direct Audio File & Picture Upload for Songs (No URL needed!)
@@ -200,18 +256,23 @@ async function startServer() {
 
   app.post('/api/whatsapp/connect', async (req, res) => {
     try {
-      const { phoneNumber, clientId, serverId, ownerToken, mode } = req.body || {};
+      const { phoneNumber, clientId, serverId, ownerToken, mode, browserId } = req.body || {};
       const isQrMode = mode === 'qr';
       const cleanPhone = typeof phoneNumber === 'string' ? phoneNumber.replace(/[^0-9]/g, '') : '';
       if (!isQrMode && (!cleanPhone || cleanPhone.length < 7)) {
         return res.status(400).json({ error: 'Please enter a valid WhatsApp phone number with country code.' });
       }
+      const currentUser = resolveCurrentUser(req);
+      const userPlan = currentUser?.plan === 'premium' ? 'premium' : 'free';
+      const safeBrowserId = typeof browserId === 'string' ? browserId.trim().toLowerCase() : undefined;
       const state = await whatsappManager.startConnection(
         isQrMode ? undefined : phoneNumber,
         clientId,
         serverId,
         ownerToken,
-        isQrMode
+        isQrMode,
+        safeBrowserId,
+        userPlan
       );
       res.json({
         whatsapp: state,

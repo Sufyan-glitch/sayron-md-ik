@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { store } from './server_store.ts';
 import type { Conversation, GeneratedFileAttachment } from './src/types.ts';
 
@@ -7,6 +7,11 @@ function getAiClient(): GoogleGenAI {
   if (!cachedAiClient) {
     cachedAiClient = new GoogleGenAI({
       apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
     });
   }
   return cachedAiClient;
@@ -14,61 +19,184 @@ function getAiClient(): GoogleGenAI {
 
 const MODEL_CANDIDATES = [
   'gemini-3.1-flash-lite',
-  'gemini-3.8-flash',
-  'gemini-flash-latest',
-];
+  'gemini-4-hydrogen',
+] as const;
 
 const modelCooldownUntil = new Map<string, number>();
 
-export async function generateTextWithFallbackModels(
+export interface AiGenerationOptions {
+  timeoutMs?: number;
+  thinkingDepth?: 'low' | 'medium';
+}
+
+export interface AiGenerationDetailedResult {
+  text: string | null;
+  modelUsed?: string;
+  error?: string;
+  attempts?: Array<{ model: string; ms: number; error?: string }>;
+}
+
+function buildModelConfig(
+  model: string,
+  systemInstruction?: string,
+  thinkingDepth: 'low' | 'medium' = 'low'
+): Record<string, any> {
+  const cfg: Record<string, any> = {};
+  if (systemInstruction) {
+    cfg.systemInstruction = systemInstruction;
+  }
+  if (model.startsWith('gemini-4-')) {
+    cfg.thinkingConfig = {
+      thinkingLevel: thinkingDepth === 'medium' ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW,
+    };
+  }
+  return cfg;
+}
+
+function formatFriendlyAiError(errMsg: string): string {
+  if (!process.env.GEMINI_API_KEY) {
+    return '⚠️ Gemini AI key is missing in Settings > Secrets.';
+  }
+  if (/403|PERMISSION_DENIED|API_KEY_INVALID|API key/i.test(errMsg)) {
+    return '⚠️ Gemini API key error (403/400). Please check GEMINI_API_KEY in Settings > Secrets.';
+  }
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(errMsg)) {
+    return '⏳ Gemini AI quota/rate limit reached (429). Please retry in a few seconds.';
+  }
+  if (/timed out|timeout|ABORT_ERR/i.test(errMsg)) {
+    return '⏱️ Gemini AI request timed out. Please try again.';
+  }
+  return `⚠️ Gemini AI error: ${errMsg.slice(0, 140)}`;
+}
+
+export async function generateTextDetailed(
   prompt: string,
   systemInstruction?: string,
-  timeoutMs = 6000
-): Promise<string | null> {
-  if (!process.env.GEMINI_API_KEY) return null;
+  timeoutOrOpts: number | AiGenerationOptions = 12000
+): Promise<AiGenerationDetailedResult> {
+  if (!process.env.GEMINI_API_KEY) {
+    return { text: null, error: 'GEMINI_API_KEY is not configured in server environment Secrets.' };
+  }
   const ai = getAiClient();
+  const timeoutMs =
+    typeof timeoutOrOpts === 'number' ? timeoutOrOpts : timeoutOrOpts.timeoutMs ?? 12000;
+  const thinkingDepth =
+    typeof timeoutOrOpts === 'number' ? 'low' : timeoutOrOpts.thinkingDepth ?? 'low';
   const now = Date.now();
+  let lastError = 'No Gemini model returned a response.';
+  const attempts: Array<{ model: string; ms: number; error?: string }> = [];
 
   for (const model of MODEL_CANDIDATES) {
     const cooldown = modelCooldownUntil.get(model) || 0;
-    if (cooldown > now) continue;
+    if (cooldown > now) {
+      attempts.push({ model, ms: 0, error: 'cooldown_active' });
+      continue;
+    }
 
+    const mStart = Date.now();
     let timer: NodeJS.Timeout | null = null;
     try {
-      const isGemma = model.startsWith('gemma');
-      const fullContents =
-        isGemma && systemInstruction ? `${systemInstruction}\n\n${prompt}` : prompt;
-      const configObj: Record<string, any> = {
-        temperature: 0.65,
-      };
-      if (!isGemma && systemInstruction) {
-        configObj.systemInstruction = systemInstruction;
-      }
-
+      const configObj = buildModelConfig(model, systemInstruction, thinkingDepth);
       const response: any = await Promise.race([
         ai.models.generateContent({
           model,
-          contents: fullContents,
-          config: configObj,
+          contents: prompt,
+          config: Object.keys(configObj).length > 0 ? configObj : undefined,
         }),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('AI request timed out')), timeoutMs);
+          timer = setTimeout(() => reject(new Error(`AI request timed out after ${timeoutMs}ms`)), timeoutMs);
         }),
       ]);
       if (timer) clearTimeout(timer);
       if (response?.text && response.text.trim()) {
-        return response.text.trim();
+        attempts.push({ model, ms: Date.now() - mStart });
+        return { text: response.text.trim(), modelUsed: model, attempts };
       }
+      lastError = `${model} returned empty text.`;
+      attempts.push({ model, ms: Date.now() - mStart, error: lastError });
     } catch (err: any) {
       if (timer) clearTimeout(timer);
-      const errMsg = String(err?.message || err?.status || '');
-      if (errMsg.includes('429') || errMsg.includes('RESOURCE_EXHAUSTED') || errMsg.includes('404')) {
-        modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+      const errMsg = String(err?.message || err?.status || err || 'Unknown error');
+      lastError = errMsg;
+      attempts.push({ model, ms: Date.now() - mStart, error: errMsg.slice(0, 220) });
+      console.error(`[X-IK AI] ${model} failed (${Date.now() - mStart}ms):`, errMsg.slice(0, 200));
+      if (
+        errMsg.includes('429') ||
+        errMsg.includes('RESOURCE_EXHAUSTED') ||
+        errMsg.includes('404') ||
+        errMsg.includes('timed out')
+      ) {
+        modelCooldownUntil.set(model, Date.now() + 2 * 60 * 1000);
       }
-      // Try next candidate
     }
   }
-  return null;
+
+  // If all models were temporarily cooled down, attempt fast fallback directly once
+  if (modelCooldownUntil.size >= MODEL_CANDIDATES.length) {
+    modelCooldownUntil.clear();
+  }
+  return { text: null, error: lastError, attempts };
+}
+
+export async function generateTextWithFallbackModels(
+  prompt: string,
+  systemInstruction?: string,
+  timeoutOrOpts: number | AiGenerationOptions = 15000
+): Promise<string | null> {
+  const res = await generateTextDetailed(prompt, systemInstruction, timeoutOrOpts);
+  return res.text;
+}
+
+export async function testAiBrainPrompt(params: {
+  message: string;
+  personality?: string;
+  language?: string;
+  customInstructions?: string;
+  welcomeMessage?: string;
+  includeFaqs?: boolean;
+}): Promise<{ ok: boolean; reply?: string; modelUsed?: string; error?: string; attempts?: any[]; latencyMs: number }> {
+  const start = Date.now();
+  if (!process.env.GEMINI_API_KEY) {
+    return {
+      ok: false,
+      error: 'GEMINI_API_KEY is not configured in server environment Secrets.',
+      latencyMs: Date.now() - start,
+    };
+  }
+  const settings = store.getSettings();
+  const aiCfg = store.getAiConfig();
+  const biz = store.getBusiness();
+  const faqBlock =
+    params.includeFaqs !== false && biz.faqs.length > 0
+      ? `FAQ KNOWLEDGE BASE:\n${biz.faqs.map((f) => `Q: ${f.question}\nA: ${f.answer}`).join('\n\n')}`
+      : '';
+  const sys = [
+    `You are "${settings.botName}" powered by SUFYAN-X-IK.`,
+    `Language: ${params.language || settings.language}.`,
+    `Personality Mode: ${(params.personality || settings.personality).toUpperCase()}.`,
+    params.welcomeMessage ? `Welcome Template: ${params.welcomeMessage}` : '',
+    `Custom Instructions: ${params.customInstructions || aiCfg.customSystemPrompt || biz.customInstructions}`,
+    faqBlock,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await generateTextDetailed(params.message, sys, { timeoutMs: 18000, thinkingDepth: 'low' });
+  if (res.text) {
+    return {
+      ok: true,
+      reply: res.text,
+      modelUsed: res.modelUsed,
+      attempts: res.attempts,
+      latencyMs: Date.now() - start,
+    };
+  }
+  return {
+    ok: false,
+    error: res.error || 'Gemini request failed.',
+    attempts: res.attempts,
+    latencyMs: Date.now() - start,
+  };
 }
 
 export interface AiReplyResult {
@@ -97,7 +225,7 @@ const HEAVY_SAVAGE_ROASTS = [
 
 function buildSmartFallbackReply(
   incomingText: string,
-  senderName: string,
+  _senderName: string,
   isGroup: boolean
 ): AiReplyResult {
   const biz = store.getBusiness();
@@ -116,7 +244,6 @@ function buildSmartFallbackReply(
     }
   }
 
-  // 1. Savage Defense against any abuse or insults
   if (abusiveRegex.test(clean)) {
     const roast = HEAVY_SAVAGE_ROASTS[fallbackRoastIdx % HEAVY_SAVAGE_ROASTS.length];
     fallbackRoastIdx++;
@@ -129,40 +256,36 @@ function buildSmartFallbackReply(
     };
   }
 
-  // 2. Greeting: Hi / Hello / Hey
   if (/^(hi|hello|hey|hy|hlo|helo)(\s*|\!|\?)*$/i.test(clean)) {
     return {
       shouldReply: true,
-      replyText: `Hey! Hello! 😊 Kaise hain aap? Main *SUFYAN-X-IK MD* hoon. Batayein main aapki kya madad kar sakta hoon? ✨`,
+      replyText: `Hey! Hello! 😊 Kaise hain aap? Main *${store.getSettings().botName}* hoon. Batayein main aapki kya madad kar sakta hoon? ✨`,
       detectedLanguage: 'Roman Urdu',
       updatedTopicContext: 'Greeting',
       requiresOwnerHandover: false,
     };
   }
 
-  // 3. Greeting: Salam / Assalam
   if (/^(salam|assalam|aoa|asalam|slm|aslam|assalam o alaikum)(\s*|\!|\?)*$/i.test(clean)) {
     return {
       shouldReply: true,
-      replyText: `Walaikum Assalam! 🌸 Khush aamdeed! Main *SUFYAN-X-IK MD* ka AI assistant hoon. Hukum karein kya khidmat karun? 👑`,
+      replyText: `Walaikum Assalam! 🌸 Khush aamdeed! Main *${store.getSettings().botName}* ka AI assistant hoon. Hukum karein kya khidmat karun? 👑`,
       detectedLanguage: 'Roman Urdu',
       updatedTopicContext: 'Greeting',
       requiresOwnerHandover: false,
     };
   }
 
-  // 4. Identity: Kon ho tum / Who are you
   if (/^(kon|kaun)\s+(ho|hai)\s+(tum|tom|tu|aap)|\bwho\s+are\s+you\b|\btum\s+kon\b|\btu\s+kon\b|\bapna\s+naam\b/i.test(clean)) {
     return {
       shouldReply: true,
-      replyText: `Main 👑 *SUFYAN-X-IK MD* hoon, Commander SUFYAN-X-IK (+92 346 4267218) ka official 24/7 AI WhatsApp bot! ⚡\nCommands dekhnay ke liye *.menu* likhein!`,
+      replyText: `Main 👑 *${store.getSettings().botName}* hoon, SUFYAN-X-IK (+92 313 6851406) ka official 24/7 AI WhatsApp bot! ⚡\nCommands dekhnay ke liye *.menu* likhein!`,
       detectedLanguage: 'Roman Urdu',
       updatedTopicContext: 'Identity',
       requiresOwnerHandover: false,
     };
   }
 
-  // 5. Wellbeing: Kaise ho / How are you
   if (/^(kese|kesy|kaisa|kaisi|how are you|sab theek|sab kheriat)/i.test(clean)) {
     return {
       shouldReply: true,
@@ -173,18 +296,17 @@ function buildSmartFallbackReply(
     };
   }
 
-  // 6. Contact info inquiry
-  if (/^(\+?92|0)?3\d{9}$/.test(clean.replace(/[\s-]/g, '')) || /03464267218/i.test(clean)) {
+  if (/^(\+?92|0)?3\d{9}$/.test(clean.replace(/[\s-]/g, '')) || /03136851406/i.test(clean)) {
     return {
       shouldReply: true,
-      replyText: `👑 *SUFYAN-X-IK OFFICIAL*\n• *Founder:* SUFYAN-X-IK\n• *Direct WhatsApp:* +92 346 4267218\n• *Help & Commands:* Send *.menu* to see all 260+ commands! ⚡`,
+      replyText: `👑 *SUFYAN-X-IK OFFICIAL*\n• *Founder:* SUFYAN-X-IK\n• *Direct WhatsApp:* +92 313 6851406\n• *Help & Commands:* Send *.menu* to see all commands! ⚡`,
       detectedLanguage: 'Roman Urdu',
       updatedTopicContext: 'Owner Contact',
       requiresOwnerHandover: false,
     };
   }
 
-  if (/capcut/i.test(clean)) {
+  if (/capcut/i.test(clean) && biz.products[0]) {
     const p = biz.products[0];
     return {
       shouldReply: true,
@@ -207,10 +329,21 @@ function buildSmartFallbackReply(
 export async function processCustomerMessageWithAi(
   conversation: Conversation,
   incomingText: string,
-  senderName: string
+  senderName: string,
+  sessionOverride?: {
+    sessionId?: string;
+    language?: string;
+    personality?: string;
+    botName?: string;
+    isBotAddressedInGroup?: boolean;
+  }
 ): Promise<AiReplyResult> {
   const biz = store.getBusiness();
-  const settings = store.getSettings();
+  const settings = store.getEffectiveSettingsForSession(sessionOverride?.sessionId);
+  const aiCfg = store.getAiConfig();
+  const effLanguage = sessionOverride?.language || settings.language;
+  const effPersonality = sessionOverride?.personality || settings.personality;
+  const effBotName = sessionOverride?.botName || settings.botName;
   const isAbusive = abusiveRegex.test(incomingText);
   const isRespectful = respectfulRegex.test(incomingText);
 
@@ -227,7 +360,11 @@ export async function processCustomerMessageWithAi(
       };
     }
     const cleanLower = incomingText.trim().toLowerCase();
-    const isBotAddressed = /(sufyan|x-ik|xik|\bbot\b|\bai\b)/i.test(cleanLower);
+    const botNameToken = effBotName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const isBotAddressed =
+      Boolean(sessionOverride?.isBotAddressedInGroup) ||
+      /(sufyan|x-ik|xik|\bbot\b|\bai\b|sayron)/i.test(cleanLower) ||
+      (botNameToken.length >= 3 && cleanLower.replace(/[^a-z0-9]/g, '').includes(botNameToken));
     if (!isBotAddressed && !isAbusive) {
       return {
         shouldReply: false,
@@ -250,19 +387,26 @@ export async function processCustomerMessageWithAi(
       ? `SAVED USER MEMORIES:\n${savedMemories.map((m) => `- ${m}`).join('\n')}`
       : '';
 
-  const systemInstruction = `You are "🤖 X-IK AI", the official intelligent WhatsApp AI Bot created and owned by "👑 SUFYAN-X-IK" (+92 346 4267218).
+  const faqBlock =
+    biz.faqs.length > 0
+      ? `FAQ KNOWLEDGE BASE:\n${biz.faqs.slice(0, 8).map((f) => `Q: ${f.question}\nA: ${f.answer}`).join('\n')}`
+      : '';
+
+  const systemInstruction = `You are "${effBotName}", the official intelligent WhatsApp AI Bot powered by "SUFYAN-X-IK" (+92 313 6851406).
 Current Bot Settings:
-- Preferred Language: ${settings.language}
-- Personality Mode: ${settings.personality.toUpperCase()}
+- Preferred Language: ${effLanguage}
+- Personality Mode: ${effPersonality.toUpperCase()}
 - Owner Status: ${biz.ownerStatus}
+- Custom Instructions: ${aiCfg.customSystemPrompt || biz.customInstructions}
 
 CRITICAL BEHAVIOR RULES:
 1. MIRROR THE USER'S VIBE:
-   - IF THE USER IS POLITE, RESPECTFUL, OR FRIENDLY: Reply with warmth, sweetness, respect, and helpfulness in ${settings.language}.
-   - IF THE USER IS ABUSIVE, INSULTING, OR DISRESPECTFUL TO YOU OR SUFYAN-X-IK: Unleash a savage, heavy-vibe Roman Urdu roast ("acha sa software update kar do aur aukaat dikha do") defending SUFYAN-X-IK!
+   - IF THE USER IS POLITE, RESPECTFUL, OR FRIENDLY: Reply with warmth, sweetness, respect, and helpfulness in ${effLanguage}.
+   - IF THE USER IS ABUSIVE, INSULTING, OR DISRESPECTFUL TO YOU OR SUFYAN-X-IK: Unleash a savage, heavy-vibe Roman Urdu roast defending SUFYAN-X-IK!
 2. CONCISE REPLIES:
    - Keep normal chat replies short and punchy (1 to 3 lines max).
 
+${faqBlock}
 ${memoryBlock}
 `;
 
@@ -276,18 +420,42 @@ Latest Message from "${senderName}" (${
 
 Write your direct WhatsApp reply text now:`;
 
-  const textOut = await generateTextWithFallbackModels(prompt, systemInstruction);
-  if (textOut) {
+  const aiOut = await generateTextDetailed(prompt, systemInstruction, {
+    timeoutMs: 15000,
+    thinkingDepth: 'low',
+  });
+  if (aiOut.text) {
     return {
       shouldReply: true,
-      replyText: textOut,
-      detectedLanguage: settings.language,
+      replyText: aiOut.text,
+      detectedLanguage: effLanguage,
       updatedTopicContext: isAbusive ? 'Heavy Roast' : 'Active Chat',
       requiresOwnerHandover: false,
     };
   }
 
-  return buildSmartFallbackReply(incomingText, senderName, conversation.isGroup);
+  // Only provide local defense / non-AI canned response for explicit abuse or when AI key is missing
+  if (!process.env.GEMINI_API_KEY) {
+    return {
+      shouldReply: true,
+      replyText: formatFriendlyAiError(aiOut.error || 'GEMINI_API_KEY missing'),
+      detectedLanguage: effLanguage,
+      updatedTopicContext: 'Config Required',
+      requiresOwnerHandover: false,
+    };
+  }
+
+  if (isAbusive) {
+    return buildSmartFallbackReply(incomingText, senderName, conversation.isGroup);
+  }
+
+  return {
+    shouldReply: true,
+    replyText: formatFriendlyAiError(aiOut.error || 'Temporary AI timeout'),
+    detectedLanguage: effLanguage,
+    updatedTopicContext: 'AI Error',
+    requiresOwnerHandover: false,
+  };
 }
 
 export type AiToolType =
@@ -311,13 +479,17 @@ export type AiToolType =
 export async function runDedicatedAiTool(
   tool: AiToolType,
   input: string,
-  extraTargetLang?: string
+  extraTargetLang?: string,
+  sessionId?: string
 ): Promise<string> {
-  const settings = store.getSettings();
-  const sys = `You are 🤖 X-IK AI powered by 👑 SUFYAN-X-IK. Deliver accurate, clean, high-impact output.`;
+  const settings = store.getEffectiveSettingsForSession(sessionId);
+  const aiCfg = store.getAiConfig();
+  const sys = `You are ${settings.botName} AI powered by SUFYAN-X-IK. Personality: ${settings.personality.toUpperCase()}. Language preference: ${settings.language}. ${
+    aiCfg.customSystemPrompt ? `Custom rule: ${aiCfg.customSystemPrompt}` : ''
+  } Deliver accurate, clean, high-impact output.`;
 
   const promptsByTool: Record<AiToolType, string> = {
-    ask: `Answer clearly and concisely in ${settings.language}:\n\n${input}`,
+    ask: `Answer clearly and concisely in ${settings.language} (unless user wrote in another language, match them):\n\n${input}`,
     chat: `Reply naturally and helpfully in ${settings.language}:\n\n${input}`,
     analyze: `Perform a deep, structured breakdown and analysis of the following:\n\n${input}`,
     summarize: `Summarize the following text into crisp, easy-to-read bullet points:\n\n${input}`,
@@ -335,15 +507,20 @@ export async function runDedicatedAiTool(
     smart: `Analyze this request and provide the most effective solution:\n\n${input}`,
   };
 
-  const result = await generateTextWithFallbackModels(promptsByTool[tool], sys);
-  if (result) return result;
-  return `⚡ *X-IK AI (${tool.toUpperCase()})*\nRequest processed for: "${input.slice(0, 100)}"`;
+  const heavyTools = new Set<AiToolType>(['code', 'debug', 'think', 'analyze', 'review']);
+  const result = await generateTextDetailed(promptsByTool[tool], sys, {
+    timeoutMs: heavyTools.has(tool) ? 22000 : 16000,
+    thinkingDepth: heavyTools.has(tool) ? 'medium' : 'low',
+  });
+  if (result.text) return result.text;
+  return formatFriendlyAiError(result.error || 'Gemini model unavailable');
 }
 
 export async function executeJarvisSmartRouter(
   requestText: string,
   quotedText: string,
-  remoteJid: string
+  _remoteJid: string,
+  sessionId?: string
 ): Promise<{ toolUsed: string; output: string }> {
   const combined = [requestText, quotedText].filter(Boolean).join('\n').trim();
   const lower = combined.toLowerCase();
@@ -369,24 +546,24 @@ export async function executeJarvisSmartRouter(
 
   if (/\b(bot status|check status|system status|uptime|health)\b/i.test(lower)) {
     const stats = store.getAnalytics();
-    const s = store.getSettings();
+    const s = store.getEffectiveSettingsForSession(sessionId);
     return {
       toolUsed: 'SYSTEM_STATUS',
-      output: `🟢 *X-IK AI ONLINE*\n• *Owner:* SUFYAN-X-IK (+92 346 4267218)\n• *Mode:* ${s.personality.toUpperCase()}\n• *Processed:* ${stats.totalMessagesProcessed} msgs\n• *AI Replies:* ${stats.aiRepliesSent}`,
+      output: `🟢 *${s.botName} ONLINE*\n• *Owner:* SUFYAN-X-IK (+92 313 6851406)\n• *Mode:* ${s.personality.toUpperCase()}\n• *AI Auto-Reply:* ${s.aiEnabled ? 'ON 🟢' : 'OFF 🔴'}\n• *Processed:* ${stats.totalMessagesProcessed} msgs\n• *AI Replies:* ${stats.aiRepliesSent}`,
     };
   }
 
   if (/\b(summarize|summary|khulasa|short karo)\b/i.test(lower)) {
-    const out = await runDedicatedAiTool('summarize', combined);
+    const out = await runDedicatedAiTool('summarize', combined, undefined, sessionId);
     return { toolUsed: 'SUMMARIZER', output: out };
   }
 
   if (/\b(translate|tarjuma|into english|into urdu|english mein|urdu mein)\b/i.test(lower)) {
-    const out = await runDedicatedAiTool('translate', combined);
+    const out = await runDedicatedAiTool('translate', combined, undefined, sessionId);
     return { toolUsed: 'TRANSLATOR', output: out };
   }
 
-  const out = await runDedicatedAiTool('smart', combined);
+  const out = await runDedicatedAiTool('smart', combined, undefined, sessionId);
   return { toolUsed: 'JARVIS_CORE', output: out };
 }
 
@@ -394,37 +571,57 @@ export async function analyzeMediaWithAi(
   mimeType: string,
   base64Data: string,
   promptText: string,
-  isAudio = false
+  _isAudio = false
 ): Promise<string> {
   if (!process.env.GEMINI_API_KEY) {
-    return isAudio
-      ? '⚠️ Voice transcription requires GEMINI_API_KEY.'
-      : '⚠️ Image analysis requires GEMINI_API_KEY.';
+    return '⚠️ Gemini AI key is missing in Settings > Secrets.';
   }
 
   const ai = getAiClient();
+  const now = Date.now();
+  let lastErr = '';
   for (const model of MODEL_CANDIDATES) {
+    const cooldown = modelCooldownUntil.get(model) || 0;
+    if (cooldown > now) continue;
+    let timer: NodeJS.Timeout | null = null;
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          {
-            inlineData: {
-              mimeType,
-              data: base64Data,
+      const response: any = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents: [
+            {
+              inlineData: {
+                mimeType,
+                data: base64Data,
+              },
             },
-          },
-          {
-            text: promptText,
-          },
-        ],
-      });
-      if (response.text && response.text.trim()) {
+            {
+              text: promptText,
+            },
+          ],
+          config: buildModelConfig(model, undefined, 'low'),
+        }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('AI media request timed out after 18000ms')), 18000);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (response?.text && response.text.trim()) {
         return response.text.trim();
       }
-    } catch {
-      // Try next
+    } catch (err: any) {
+      if (timer) clearTimeout(timer);
+      lastErr = String(err?.message || err || '');
+      console.error(`[X-IK AI Media] ${model} failed:`, lastErr.slice(0, 180));
+      if (
+        lastErr.includes('429') ||
+        lastErr.includes('RESOURCE_EXHAUSTED') ||
+        lastErr.includes('404') ||
+        lastErr.includes('timed out')
+      ) {
+        modelCooldownUntil.set(model, Date.now() + 2 * 60 * 1000);
+      }
     }
   }
-  return '⚠️ Media analysis could not be completed at this moment.';
+  return formatFriendlyAiError(lastErr || 'Media analysis failed');
 }

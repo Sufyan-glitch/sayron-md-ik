@@ -10,7 +10,7 @@ import baileysPkg, {
   generateWAMessageFromContent,
   generateMessageIDV2,
   areJidsSameUser,
-  Browsers,
+  jidNormalizedUser,
   type WASocket,
   proto,
 } from '@whiskeysockets/baileys';
@@ -27,7 +27,7 @@ import zlib from 'zlib';
 import { promises as dnsPromises } from 'dns';
 
 const execFileAsync = promisify(execFile);
-import { store } from './server_store.ts';
+import { store, DEFAULT_MENU_IMAGE_PATH } from './server_store.ts';
 import { synthesizeNaturalFemaleSpeech } from './server_tts.ts';
 import {
   processCustomerMessageWithAi,
@@ -47,6 +47,8 @@ import {
   resolveMenuGifThumbBuffer,
   resolveOwnerGifMp4Buffer,
   saveCustomMenuVideoAsMp4,
+  invalidateMenuMediaCache,
+  invalidateSessionMenuImageCache,
   resolveChannelJidFromInvite,
   buildNewsletterContextInfo,
   buildMetaVerifiedQuote,
@@ -76,7 +78,8 @@ import {
   buildStickerMeme,
   buildCarbonCodeCard,
   buildCyberIdCard,
-  getMenu2CarouselPages,
+  buildSongFallbackCover,
+  extractPrimaryVideoUrl,
 } from './server_commands.ts';
 import type {
   WhatsAppConnectionState,
@@ -112,6 +115,123 @@ export function getServerDefById(serverId?: string): ClusterServerDefinition {
     CLUSTER_SERVERS.find((s) => s.id === serverId) ||
     CLUSTER_SERVERS[0]
   );
+}
+
+const AUTO_REACT_PACKS: Record<string, string[]> = {
+  vip: ['👑', '🔥', '⚡', '💎', '🚀', '✨', '🦅'],
+  fire: ['🔥', '💥', '⚡', '🌶️', '🚀', '💯'],
+  heart: ['❤️', '💖', '🌹', '✨', '🥰', '💚'],
+  gaming: ['🎮', '🕹️', '⚡', '🏆', '💀', '🔥'],
+  islamic: ['🕌', '💚', '🤲', '✨', '🌙', '📿'],
+  savage: ['💀', '🗿', '🔥', '⚡', '😈', '👑'],
+};
+
+function splitGraphemeEmojis(input: string): string[] {
+  const clean = (input || '').trim();
+  if (!clean) return [];
+  const SegmenterCtor = (Intl as any)?.Segmenter;
+  if (typeof SegmenterCtor === 'function') {
+    const seg = new SegmenterCtor('en', { granularity: 'grapheme' });
+    return Array.from(seg.segment(clean), (s: any) => String(s.segment || ''))
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && !/^[a-zA-Z0-9\s.,!?@#$%^&*()_+\-=[\]{};:'"\\|<>\/~`]$/.test(s));
+  }
+  return Array.from(clean).filter((ch) => /\S/.test(ch));
+}
+
+function pickSmartAutoReactEmoji(
+  text: string,
+  style: string,
+  customEmojis?: string[]
+): string {
+  const cleanText = (text || '').toLowerCase();
+  if (style === 'custom' && Array.isArray(customEmojis) && customEmojis.length > 0) {
+    return customEmojis[Math.floor(Math.random() * customEmojis.length)];
+  }
+  if (style === 'vip') {
+    if (/\b(salam|assalam|aoa|allah|inshallah|mashallah|alhamdulillah|subhanallah|ameen)\b/i.test(cleanText)) {
+      const islamic = AUTO_REACT_PACKS.islamic;
+      return islamic[Math.floor(Math.random() * islamic.length)];
+    }
+    if (/\b(love|pyar|piyar|jan|jaan|shukriya|thanks|thank you)\b|❤️|💖/i.test(cleanText)) {
+      const hearts = AUTO_REACT_PACKS.heart;
+      return hearts[Math.floor(Math.random() * hearts.length)];
+    }
+    if (/\b(haha|hehe|lol|lmao|rofl)\b|😂|🤣/i.test(cleanText)) {
+      return Math.random() > 0.4 ? '😂' : '🤣';
+    }
+  }
+  const pool =
+    AUTO_REACT_PACKS[style] ||
+    (Array.isArray(customEmojis) && customEmojis.length > 0 ? customEmojis : AUTO_REACT_PACKS.vip);
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+export type BrowserProfileId =
+  | 'safari'
+  | 'chrome_mac'
+  | 'firefox'
+  | 'edge'
+  | 'opera'
+  | 'chrome'
+  | 'desktop'
+  | 'win_desktop';
+
+export interface BrowserProfileDefinition {
+  id: BrowserProfileId;
+  label: string;
+  tuple: [string, string, string];
+}
+
+export const BROWSER_PROFILES: Record<BrowserProfileId, BrowserProfileDefinition> = {
+  safari: {
+    id: 'safari',
+    label: 'Safari (Mac OS)',
+    tuple: ['Mac OS', 'Safari', '17.6'],
+  },
+  chrome_mac: {
+    id: 'chrome_mac',
+    label: 'Chrome (Mac OS)',
+    tuple: ['Mac OS', 'Chrome', '14.4.1'],
+  },
+  firefox: {
+    id: 'firefox',
+    label: 'Firefox (Ubuntu)',
+    tuple: ['Ubuntu', 'Firefox', '128.0'],
+  },
+  edge: {
+    id: 'edge',
+    label: 'Edge (Windows)',
+    tuple: ['Windows', 'Edge', '127.0'],
+  },
+  opera: {
+    id: 'opera',
+    label: 'Opera (Windows)',
+    tuple: ['Windows', 'Opera', '112.0'],
+  },
+  chrome: {
+    id: 'chrome',
+    label: 'Chrome (Ubuntu)',
+    tuple: ['Ubuntu', 'Chrome', '22.04.4'],
+  },
+  desktop: {
+    id: 'desktop',
+    label: 'Desktop (Mac OS • QR)',
+    tuple: ['Mac OS', 'Desktop', '14.4.1'],
+  },
+  win_desktop: {
+    id: 'win_desktop',
+    label: 'Desktop (Windows • QR)',
+    tuple: ['Windows', 'Desktop', '10.0.22631'],
+  },
+};
+
+export function resolveBrowserProfile(browserId?: string, forPairingCode = false): BrowserProfileDefinition {
+  const key = String(browserId || '').trim().toLowerCase() as BrowserProfileId;
+  if (forPairingCode && (key === 'desktop' || key === 'win_desktop')) {
+    return key === 'win_desktop' ? BROWSER_PROFILES.edge : BROWSER_PROFILES.chrome_mac;
+  }
+  return BROWSER_PROFILES[key] || BROWSER_PROFILES.safari;
 }
 
 let cachedWaWebVersion: [number, number, number] | null = null;
@@ -186,8 +306,19 @@ function formatWaLogArgs(args: any[]): string {
     return args
       .map((a) => {
         if (typeof a === 'string') return a;
-        if (a instanceof Error) return a.message;
-        return JSON.stringify(a);
+        if (a instanceof Error) {
+          return `${a.name}: ${a.message}${a.stack ? ` | ${String(a.stack).split('\n').slice(0, 2).join(' ')}` : ''}`;
+        }
+        return JSON.stringify(a, (_k, v) => {
+          if (v instanceof Error) {
+            return {
+              name: v.name,
+              message: v.message,
+              ...(v.stack ? { stack: String(v.stack).split('\n').slice(0, 2).join(' ') } : {}),
+            };
+          }
+          return v;
+        });
       })
       .join(' ')
       .slice(0, 600);
@@ -286,6 +417,39 @@ function initPersistentLidPnMap() {
     (globalThis as any).__waOnPairingEvent = (info: any) => {
       try {
         appendDmTrace('PAIRING', JSON.stringify(info || {}));
+      } catch {}
+    };
+    (globalThis as any).__waOnEncryptFail = (info: any) => {
+      try {
+        appendDmTrace('ENCRYPT_FAIL_RECOVERY', JSON.stringify(info || {}));
+      } catch {}
+    };
+    (globalThis as any).__waOnPdoSent = (info: any) => {
+      try {
+        appendDmTrace('PDO_SENT', JSON.stringify(info || {}));
+      } catch {}
+    };
+    (globalThis as any).__waOnPdoResponse = (info: any) => {
+      try {
+        appendDmTrace('PDO_RESP_META', JSON.stringify(info || {}));
+      } catch {}
+    };
+    if (!(globalThis as any).__waPdoRecoveredCache) {
+      (globalThis as any).__waPdoRecoveredCache = new Map();
+    }
+    (globalThis as any).__waOnPdoMessage = (webMsg: any, reqId?: string) => {
+      try {
+        const id = webMsg?.key?.id;
+        const msgObj = webMsg?.message;
+        if (id && msgObj) {
+          const cache: Map<string, any> = (globalThis as any).__waPdoRecoveredCache;
+          cache.set(id, msgObj);
+          if (cache.size > 150) {
+            const first = cache.keys().next().value;
+            if (first) cache.delete(first);
+          }
+          appendDmTrace('PDO_RECV', `reqId=${reqId || ''} id=${id} jid=${webMsg?.key?.remoteJid || ''}`);
+        }
       } catch {}
     };
   } catch {
@@ -439,6 +603,7 @@ class WhatsAppSession {
     string,
     { jid: string; altJid?: string; fallbackContent: any; timer: NodeJS.Timeout }
   >();
+  private pendingDeliveryWatchdogs = new Map<string, { timer: NodeJS.Timeout }>();
   private groupMetaCache = new Map<string, { data: any; expiresAt: number }>();
   private recentProtoMessages = new Map<string, proto.IMessage>();
   private botSentProtoMessages = new Map<string, proto.IMessage>();
@@ -450,6 +615,7 @@ class WhatsAppSession {
   private lastSocketClosedAtMs = 0;
   public paused = false;
   public serverId = 'srv-1';
+  public browserId: BrowserProfileId = 'safari';
   public messagesProcessed = 0;
   private ownerTokens = new Set<string>();
   private connectedSinceMs = Date.now();
@@ -459,9 +625,10 @@ class WhatsAppSession {
   private presenceHeartbeatTimer: NodeJS.Timeout | null = null;
   private isHealthChecking = false;
   private cachedMenuHeaderMedia: { headerObj: Record<string, any>; expiresAt: number } | null = null;
-  private cachedCarouselBannerMedia: { headerObj: Record<string, any>; expiresAt: number } | null = null;
   private lastMenuShowcaseAt = new Map<string, number>();
   private chatLastHandledAt = new Map<string, number>();
+  private autoReactCooldown = new Map<string, number>();
+  private handledCallIds = new Set<string>();
   private tcTokenRefreshCooldown = new Map<string, number>();
   private rateLimitedUntilMs = 0;
   private antiDeleteCache = new Map<
@@ -477,8 +644,185 @@ class WhatsAppSession {
   >();
   private attemptedInviteCodes = new Set<string>();
   private viewOnceProtoCache = new Map<string, proto.IMessage>();
+  private decryptedViewOnceCache = new Map<
+    string,
+    {
+      buffer: Buffer;
+      mediaType: 'image' | 'video' | 'audio' | 'sticker' | 'document';
+      mimeType: string;
+      ptt?: boolean;
+      fileName?: string;
+      ts: number;
+    }
+  >();
   private unavailableViewOnceIds = new Set<string>();
   private viewOnceSaveTimer: NodeJS.Timeout | null = null;
+  private groupJoinRateMap = new Map<string, number[]>();
+  private groupBurstMap = new Map<string, number[]>();
+  private groupSlowmodeMap = new Map<string, number>();
+  private slowmodeWarnCooldown = new Map<string, number>();
+  private recentlyBotAddedUsers = new Map<string, number>();
+  private activeGiveaways = new Map<
+    string,
+    {
+      groupJid: string;
+      prize: string;
+      winnersCount: number;
+      endsAt: number;
+      timer: NodeJS.Timeout;
+      entrants: Set<string>;
+      hostJid: string;
+    }
+  >();
+
+  private getCallMusicTrackFilePath(): string {
+    const dir = path.resolve(process.cwd(), '.data', 'call_music');
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const safeSid = this.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return path.join(dir, `call_${safeSid}.mp3`);
+  }
+
+  private async boostAndSaveCallMusicAudio(
+    rawBuffer: Buffer,
+    title: string,
+    gainDb = 10,
+    inputExt = 'bin'
+  ): Promise<{ trackPath: string; boosted: boolean; title: string; gainDb: number }> {
+    const safeGain = Math.max(0, Math.min(18, Math.round(gainDb)));
+    const targetPath = this.getCallMusicTrackFilePath();
+    const rawBackupPath = `${targetPath}.raw`;
+    const tmpIn = path.join(os.tmpdir(), `callmusic_in_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${inputExt}`);
+    const tmpOut = path.join(os.tmpdir(), `callmusic_out_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.mp3`);
+
+    fs.writeFileSync(rawBackupPath, rawBuffer);
+    let boosted = false;
+
+    try {
+      fs.writeFileSync(tmpIn, rawBuffer);
+      const filterChain =
+        safeGain > 0
+          ? `loudnorm=I=-10:TP=-0.8:LRA=7,volume=${safeGain}dB,alimiter=limit=0.96`
+          : `loudnorm=I=-14:TP=-1.0:LRA=7`;
+      await execFileAsync(
+        'ffmpeg',
+        ['-y', '-i', tmpIn, '-vn', '-af', filterChain, '-c:a', 'libmp3lame', '-b:a', '192k', tmpOut],
+        { timeout: 35000 }
+      );
+      if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 1500) {
+        fs.copyFileSync(tmpOut, targetPath);
+        boosted = true;
+      }
+    } catch {
+      boosted = false;
+    } finally {
+      try {
+        if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
+        if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!boosted) {
+      fs.writeFileSync(targetPath, rawBuffer);
+    }
+
+    const cleanTitle = (title || 'Tagged Call Song').trim().slice(0, 70);
+    store.updateBotInstanceConfig(this.sessionId, {
+      callMusic: true,
+      callMusicTrackPath: targetPath,
+      callMusicTrackTitle: cleanTitle,
+      callMusicGainDb: safeGain,
+    });
+
+    return { trackPath: targetPath, boosted, title: cleanTitle, gainDb: safeGain };
+  }
+
+  private async resolveCallMusicBuffer(): Promise<{ buf: Buffer; title: string } | null> {
+    const s = store.getEffectiveSettingsForSession(this.sessionId);
+    const customPath = s.callMusicTrackPath;
+    if (customPath && fs.existsSync(customPath)) {
+      try {
+        const buf = await fs.promises.readFile(customPath);
+        if (buf.length > 1500) {
+          return { buf, title: s.callMusicTrackTitle || 'SAYRON Call Music' };
+        }
+      } catch {
+        // fall through to playlist track
+      }
+    }
+    const tracks = store.getSongs();
+    const firstTrack = tracks?.[0];
+    if (!firstTrack?.audioUrl) return null;
+    try {
+      let buf: Buffer | null = null;
+      if (firstTrack.audioUrl.startsWith('data:')) {
+        const b64 = firstTrack.audioUrl.split(',')[1] || '';
+        if (b64) buf = Buffer.from(b64, 'base64');
+      } else if (firstTrack.audioUrl.startsWith('/')) {
+        const localPath = path.join(process.cwd(), 'public', firstTrack.audioUrl.replace(/^\/+/, ''));
+        if (fs.existsSync(localPath)) {
+          buf = await fs.promises.readFile(localPath);
+        }
+      } else if (/^https?:\/\//i.test(firstTrack.audioUrl)) {
+        const res = await fetch(firstTrack.audioUrl, {
+          signal: AbortSignal.timeout(8000),
+        });
+        if (res.ok) buf = Buffer.from(await res.arrayBuffer());
+      }
+      if (buf && buf.length > 2000) {
+        return { buf, title: firstTrack.title || 'call_music' };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  private async sendBoostedCallMusicToChat(targetJid: string, asPtt = false): Promise<boolean> {
+    const resolved = await this.resolveCallMusicBuffer();
+    if (!resolved) return false;
+    if (asPtt) {
+      let oggBuf: Buffer | null = null;
+      const tmpIn = path.join(os.tmpdir(), `call_ptt_in_${Date.now()}.mp3`);
+      const tmpOut = path.join(os.tmpdir(), `call_ptt_out_${Date.now()}.ogg`);
+      try {
+        fs.writeFileSync(tmpIn, resolved.buf);
+        await execFileAsync(
+          'ffmpeg',
+          ['-y', '-i', tmpIn, '-vn', '-c:a', 'libopus', '-b:a', '64k', '-vbr', 'on', '-application', 'audio', tmpOut],
+          { timeout: 25000 }
+        );
+        if (fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 1000) {
+          oggBuf = fs.readFileSync(tmpOut);
+        }
+      } catch {
+        oggBuf = null;
+      } finally {
+        try {
+          if (fs.existsSync(tmpIn)) fs.unlinkSync(tmpIn);
+          if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+        } catch {}
+      }
+      if (oggBuf) {
+        await this.sendReliableMessage(targetJid, {
+          audio: oggBuf,
+          mimetype: 'audio/ogg; codecs=opus',
+          ptt: true,
+        });
+        return true;
+      }
+    }
+    await this.sendReliableMessage(targetJid, {
+      audio: resolved.buf,
+      mimetype: 'audio/mpeg',
+      ptt: false,
+      fileName: `${resolved.title.replace(/[^\w\s-]/g, '').trim() || 'call_music'}.mp3`,
+    });
+    return true;
+  }
 
   constructor(
     sessionId: string,
@@ -513,6 +857,9 @@ class WhatsAppSession {
         if (typeof meta.paused === 'boolean') this.paused = meta.paused;
         if (typeof meta.serverId === 'string' && meta.serverId.startsWith('srv-')) {
           this.serverId = meta.serverId;
+        }
+        if (typeof meta.browserId === 'string' && meta.browserId) {
+          this.browserId = resolveBrowserProfile(meta.browserId).id;
         }
         if (typeof meta.messagesProcessed === 'number') {
           this.messagesProcessed = meta.messagesProcessed;
@@ -570,6 +917,7 @@ class WhatsAppSession {
         sessionId: this.sessionId,
         paused: this.paused,
         serverId: this.serverId,
+        browserId: this.browserId,
         messagesProcessed: this.messagesProcessed,
         pairedOwnerNumber: this.pairedOwnerNumber,
         pairedOwnerLid: this.pairedOwnerLid,
@@ -625,8 +973,21 @@ class WhatsAppSession {
     return this.serverId;
   }
 
+  public invalidateMenuMediaCache() {
+    this.cachedMenuHeaderMedia = null;
+  }
+
+  public setBrowserId(browserId?: string): BrowserProfileId {
+    const profile = resolveBrowserProfile(browserId);
+    this.browserId = profile.id;
+    this.updateState({});
+    this.saveSessionMeta();
+    return this.browserId;
+  }
+
   public getSummary(): SessionSummary {
     const srv = getServerDefById(this.serverId);
+    const br = resolveBrowserProfile(this.browserId);
     const phoneFromId = this.sessionId.startsWith('session_')
       ? `+${this.sessionId.replace('session_', '')}`
       : 'Linked Device';
@@ -641,6 +1002,8 @@ class WhatsAppSession {
       serverId: srv.id,
       serverName: srv.name,
       serverRegion: srv.region,
+      browserId: br.id,
+      browserLabel: br.label,
       messagesProcessed: this.messagesProcessed,
       uptimeSeconds: Math.max(1, Math.floor((Date.now() - this.connectedSinceMs) / 1000)),
       lastUpdated: this.state.lastUpdated,
@@ -717,11 +1080,14 @@ class WhatsAppSession {
 
   public getState(): WhatsAppConnectionState {
     const srv = getServerDefById(this.serverId);
+    const br = resolveBrowserProfile(this.browserId);
     return {
       ...this.state,
       sessionId: this.sessionId,
       serverId: srv.id,
       serverName: srv.name,
+      browserId: br.id,
+      browserLabel: br.label,
       paused: this.paused,
     };
   }
@@ -784,12 +1150,15 @@ class WhatsAppSession {
 
   private updateState(partial: Partial<WhatsAppConnectionState>) {
     const srv = getServerDefById(this.serverId);
+    const br = resolveBrowserProfile(this.browserId);
     this.state = {
       ...this.state,
       ...partial,
       sessionId: this.sessionId,
       serverId: srv.id,
       serverName: srv.name,
+      browserId: br.id,
+      browserLabel: br.label,
       paused: this.paused,
       lastUpdated: new Date().toISOString(),
     };
@@ -890,7 +1259,7 @@ class WhatsAppSession {
 
       if (this.sock && this.isSocketOpen && !wsNotOpen && this.state.status === 'connected') {
         if (!this.paused) {
-          const presence = store.getSettings().presenceMode || 'available';
+          const presence = store.getEffectiveSettingsForSession(this.sessionId).presenceMode || 'available';
           await Promise.race([
             this.sock.sendPresenceUpdate(presence).catch(() => {}),
             new Promise((r) => setTimeout(r, 4000)),
@@ -934,7 +1303,7 @@ class WhatsAppSession {
     this.presenceHeartbeatTimer = setInterval(() => {
       const wsOpen = Boolean((this.sock?.ws as any)?.isOpen);
       if (this.sock && this.isSocketOpen && wsOpen && !this.paused) {
-        const pMode = store.getSettings().presenceMode || 'available';
+        const pMode = store.getEffectiveSettingsForSession(this.sessionId).presenceMode || 'available';
         void Promise.race([
           this.sock.sendPresenceUpdate(pMode).catch(() => {}),
           new Promise((r) => setTimeout(r, 4000)),
@@ -957,6 +1326,10 @@ class WhatsAppSession {
       clearTimeout(pending.timer);
     }
     this.pendingAckFallbacks.clear();
+    for (const watchdog of this.pendingDeliveryWatchdogs.values()) {
+      clearTimeout(watchdog.timer);
+    }
+    this.pendingDeliveryWatchdogs.clear();
     if (this.sock) {
       try {
         this.sock.ev.removeAllListeners('connection.update');
@@ -1085,6 +1458,41 @@ class WhatsAppSession {
     }
   }
 
+  private cancelDeliveryWatchdog(msgId?: string) {
+    if (!msgId) return;
+    const existing = this.pendingDeliveryWatchdogs.get(msgId);
+    if (existing) {
+      clearTimeout(existing.timer);
+      this.pendingDeliveryWatchdogs.delete(msgId);
+    }
+  }
+
+  private registerDeliveryWatchdog(
+    msgId: string,
+    jid: string,
+    timeoutMs: number,
+    onUndelivered: () => Promise<void>
+  ) {
+    if (!msgId || !jid || jid.endsWith('@g.us') || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) {
+      return;
+    }
+    if (this.isSelfChatJid(jid)) return;
+    this.cancelDeliveryWatchdog(msgId);
+    const timer = setTimeout(() => {
+      this.pendingDeliveryWatchdogs.delete(msgId);
+      if (!this.sock || !this.isSocketOpen) return;
+      appendDmTrace('DM_SINGLE_TICK_FALLBACK', `id=${msgId} jid=${jid} waitMs=${timeoutMs}`);
+      void onUndelivered().catch(() => {});
+    }, timeoutMs);
+    this.pendingDeliveryWatchdogs.set(msgId, { timer });
+    if (this.pendingDeliveryWatchdogs.size > 200) {
+      const oldestKey = this.pendingDeliveryWatchdogs.keys().next().value;
+      if (oldestKey) {
+        this.cancelDeliveryWatchdog(oldestKey);
+      }
+    }
+  }
+
   public async sendReliableMessage(jid: string, content: any, retries = 3): Promise<boolean> {
     let targetJid = jid;
     const isDirectDm =
@@ -1105,10 +1513,34 @@ class WhatsAppSession {
       content = rest;
     }
 
-    // Keep Meta Verified quotes, newsletter forwarding context, and externalAdReply active in both Groups & DMs;
-    // registerAckFallback automatically retries without them if a client ever rejects with CB:ack error.
+    // On ACK fallback (after server explicitly rejected a DM with CB:ack error), strip quoted/newsletter/ad context cleanly.
+    // On attempt 1, preserve Meta Verified quote, Newsletter badge, and valid SufyanTools ad card in BOTH DMs and Groups.
     if (isAckFallback && isDirectDm) {
       quotedOpt = undefined;
+      if (content && typeof content === 'object' && content.contextInfo) {
+        const nextCtx: Record<string, any> = { ...content.contextInfo };
+        delete nextCtx.forwardedNewsletterMessageInfo;
+        delete nextCtx.isForwarded;
+        delete nextCtx.forwardingScore;
+        delete nextCtx.externalAdReply;
+        if (Object.keys(nextCtx).length === 0) {
+          const { contextInfo: _omitCtx, ...rest } = content;
+          content = rest;
+        } else {
+          content = { ...content, contextInfo: nextCtx };
+        }
+      }
+    } else if (content && typeof content === 'object' && content.contextInfo?.externalAdReply) {
+      const ad = content.contextInfo.externalAdReply;
+      if (ad && ad.mediaType === 2 && !ad.sourceUrl) {
+        const { externalAdReply: _omitBadAd, ...restCtx } = content.contextInfo;
+        if (Object.keys(restCtx).length === 0) {
+          const { contextInfo: _omitCtx, ...rest } = content;
+          content = rest;
+        } else {
+          content = { ...content, contextInfo: restCtx };
+        }
+      }
     }
 
     if (content && typeof content === 'object' && typeof content.text === 'string' && !content.raw) {
@@ -1253,8 +1685,8 @@ class WhatsAppSession {
             appendDmTrace('DM_SEND_OK', `jid=${targetJid} id=${actualId}`);
           }
 
-          // Register ack-error fallback for all non-group DM replies (including Self-Chat)
-          if (!isAckFallback && !targetJid.endsWith('@g.us')) {
+          // Register ack-error fallback for all non-group DM replies (including Self-Chat), except lightweight reactions
+          if (!isAckFallback && !targetJid.endsWith('@g.us') && !content?.react) {
             const rawTgtDigits = targetJid.split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
             const mappedPnFromGlobal =
               targetJid.endsWith('@lid') && rawTgtDigits
@@ -1279,9 +1711,21 @@ class WhatsAppSession {
                   : content?.image
                   ? { image: content.image, caption: content.caption }
                   : content?.audio
-                  ? { audio: content.audio, mimetype: content.mimetype, ptt: content.ptt, fileName: content.fileName }
+                  ? { audio: content.audio, mimetype: content.mimetype, ptt: content.ptt }
                   : content;
               this.registerAckFallback(actualId, targetJid, strippedFallback, altJid);
+              if (
+                !this.isSelfChatJid(targetJid) &&
+                (quotedOpt || content?.contextInfo)
+              ) {
+                this.registerDeliveryWatchdog(actualId, targetJid, 6000, async () => {
+                  await this.sendReliableMessage(
+                    targetJid,
+                    { ...strippedFallback, _isAckFallback: true },
+                    2
+                  );
+                });
+              }
             }
           }
           return true;
@@ -1458,6 +1902,47 @@ class WhatsAppSession {
     return true;
   }
 
+  private prefetchViewOnceBuffer(id: string, rawMsg: proto.IWebMessageInfo | proto.IMessage) {
+    try {
+      if (!id || !rawMsg || !this.sock || this.decryptedViewOnceCache.has(id)) return;
+      const msgObj: proto.IWebMessageInfo =
+        (rawMsg as any)?.key && (rawMsg as any)?.message
+          ? (rawMsg as proto.IWebMessageInfo)
+          : ({ key: { id }, message: rawMsg as proto.IMessage } as proto.IWebMessageInfo);
+      const unwrapped = this.unwrapMessage(msgObj);
+      if (!unwrapped || !this.hasDownloadableMediaFields(unwrapped)) return;
+      const normalized = this.normalizeMediaProtoForDownload(unwrapped);
+      const extracted = this.extractMediaSource({ ...msgObj, message: normalized });
+      if (!extracted || extracted.details?.hasMediaKeys === false) return;
+      void downloadMediaMessage(
+        extracted.targetMsg as any,
+        'buffer',
+        {},
+        { logger: silentLogger, reuploadRequest: this.sock.updateMediaMessage }
+      )
+        .then((buf: any) => {
+          if (Buffer.isBuffer(buf) && buf.length > 0) {
+            this.decryptedViewOnceCache.set(id, {
+              buffer: buf,
+              mediaType: extracted.mediaType,
+              mimeType: extracted.mimeType,
+              ptt: Boolean(extracted.details?.ptt),
+              fileName: extracted.details?.fileName,
+              ts: Date.now(),
+            });
+            if (this.decryptedViewOnceCache.size > 120) {
+              const firstKey = this.decryptedViewOnceCache.keys().next().value;
+              if (firstKey) this.decryptedViewOnceCache.delete(firstKey);
+            }
+            appendDmTrace('VO_PREFETCH_OK', `id=${id} type=${extracted.mediaType} bytes=${buf.length}`);
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // ignore prefetch errors
+    }
+  }
+
   private async flushOutgoingQueue() {
     if (this.isFlushingQueue || this.outgoingQueue.length === 0) return;
     if (!this.sock || this.state.status !== 'connected') return;
@@ -1596,7 +2081,7 @@ class WhatsAppSession {
       this.updateState({
         status: 'disconnected',
         errorMessage:
-          'Invalid phone number format. Enter full number with country code (e.g., 923464267218).',
+          'Invalid phone number format. Enter full number with country code (e.g., 923136851406).',
       });
       return this.getState();
     }
@@ -1605,6 +2090,7 @@ class WhatsAppSession {
       if (!fs.existsSync(this.authDir)) {
         fs.mkdirSync(this.authDir, { recursive: true });
       }
+      this.saveSessionMeta();
 
       // Only keep status as 'connected' during a brief heal if the socket had ALREADY opened previously
       this.updateState({
@@ -1616,6 +2102,10 @@ class WhatsAppSession {
 
       const { state: authState, saveCreds } = await useMultiFileAuthState(this.authDir);
       const version = await getFastWaWebVersion();
+      const activeBrowser = resolveBrowserProfile(
+        this.browserId,
+        Boolean(normalizedPairingPhone && !effectiveAlreadyRegistered)
+      );
 
       const sock = makeWASocket({
         version,
@@ -1625,7 +2115,7 @@ class WhatsAppSession {
         },
         printQRInTerminal: false,
         logger: silentLogger,
-        browser: Browsers.macOS('Chrome'),
+        browser: activeBrowser.tuple,
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => false,
         emitOwnEvents: false,
@@ -1635,7 +2125,7 @@ class WhatsAppSession {
         connectTimeoutMs: 45000,
         defaultQueryTimeoutMs: 25000,
         qrTimeout: 60000,
-        retryRequestDelayMs: 350,
+        retryRequestDelayMs: 250,
         msgRetryCounterCache: this.msgRetryCounterCache as any,
         cachedGroupMetadata: async (jid) => this.getCachedGroupMetadata(jid),
         getMessage: async (key) => {
@@ -1715,7 +2205,10 @@ class WhatsAppSession {
             for (let attempt = 1; attempt <= 2; attempt++) {
               try {
                 if (this.sock !== sock || !sock.ws?.isOpen || authState.creds.registered) break;
-                appendDmTrace('PAIRING_REQ', `session=${this.sessionId} phone=${normalizedPairingPhone} attempt=${attempt}`);
+                appendDmTrace(
+                  'PAIRING_REQ',
+                  `session=${this.sessionId} phone=${normalizedPairingPhone} browser=${activeBrowser.id} attempt=${attempt}`
+                );
                 // Use Baileys native Crockford Base32 8-char code (no non-Crockford custom chars like U/I/L/O/0)
                 const rawCode = await sock.requestPairingCode(normalizedPairingPhone);
                 cleanRaw = String(rawCode || '')
@@ -1764,6 +2257,11 @@ class WhatsAppSession {
             });
             this.saveSessionMeta();
             appendDmTrace('PAIRING_CODE', `session=${this.sessionId} code=${formattedCode}`);
+            store.addSessionConnectionLog(
+              this.sessionId,
+              'INFO',
+              `Pairing code generated for +${normalizedPairingPhone}`
+            );
             store.addLog(
               'WHATSAPP',
               'Pairing Code Ready',
@@ -1818,6 +2316,7 @@ class WhatsAppSession {
               pairingCode: null,
               errorMessage: null,
             });
+            store.addSessionConnectionLog(this.sessionId, 'INFO', 'QR code generated for WhatsApp Web link.');
           } catch {
             // ignore QR error
           }
@@ -1879,6 +2378,24 @@ class WhatsAppSession {
           this.saveSessionMeta();
           whatsappManager.recordUserUsedBot(cleanNumber || this.pairedOwnerNumber || this.sessionId);
 
+          store.addSessionConnectionLog(
+            this.sessionId,
+            'SUCCESS',
+            `Connected (${displayName}) on ${getServerDefById(this.serverId).name}`
+          );
+          if (isFirstOpen) {
+            store.addDeploymentHistory({
+              sessionId: this.sessionId,
+              phoneMasked: cleanNumber ? `+${cleanNumber}` : this.state.connectedPhone || 'Linked Device',
+              serverId: this.serverId,
+              serverName: getServerDefById(this.serverId).name,
+              browserLabel: resolveBrowserProfile(this.browserId).label,
+              method: normalizedPairingPhone ? 'pairing_code' : 'qr_code',
+              status: 'connected',
+              details: `Connected (${displayName})`,
+            });
+          }
+
           store.addLog(
             'WHATSAPP',
             `WhatsApp Connected (${getServerDefById(this.serverId).name})`,
@@ -1891,25 +2408,48 @@ class WhatsAppSession {
           }
           this.startPresenceHeartbeat();
           resolveChannelJidFromInvite(sock).catch(() => {});
+          void Promise.all([
+            resolveMenuGifMp4Buffer(),
+            resolveMenuGifThumbBuffer(),
+            resolveMenuImageBuffer(this.sessionId),
+          ]).catch(() => {});
           this.flushOutgoingQueue().catch(() => {});
 
           if (isFirstOpen && (cleanNumber || this.pairedOwnerNumber)) {
             const selfJid = `${cleanNumber || this.pairedOwnerNumber}@s.whatsapp.net`;
             const srvName = getServerDefById(this.serverId).name;
-            setTimeout(() => {
+            const effSettings = store.getEffectiveSettingsForSession(this.sessionId);
+            const activeBotName = (effSettings.botName || 'SAYRON MD').trim();
+            const safeGuestName = (displayName || 'Boss').trim().slice(0, 26);
+            setTimeout(async () => {
               const welcomeCard = [
-                `╭━━━〔 👑 *SAYRON MD CONNECTED* 👑 〕━━━╮`,
-                `┃ 🟢 *System:* ONLINE • 24/7 Non-Stop Active`,
-                `┃ ⚡ *Server Node:* ${srvName}`,
-                `┃ 🛡️ *Data-Off Shield:* ACTIVE (No Phone Internet Needed)`,
-                `┃ 🤖 *AI Auto-Reply:* STANDBY 🟡 (Type *.ai on* to enable)`,
-                `┃ 👑 *Commander:* SUFYAN-X-IK (+92 346 4267218)`,
-                `┃ 💎 *Ready:* Send *.menu* or *.ping* in any chat!`,
-                `╰━━━〔 ⚡ *POWERED BY SUFYAN-X-IK* ⚡ 〕━━━╯`,
+                `👑 *${activeBotName.toUpperCase()} • ACTIVATED* 👑`,
+                ``,
+                `✨ *Welcome, ${safeGuestName}!*`,
+                `Aapka WhatsApp ab *${activeBotName}* ke 24/7 Cloud Engine se kamyabi ke sath connect ho chuka hai.`,
+                ``,
+                `⚡ *Status:* Online • 24/7 Active`,
+                `🖥️ *Node:* ${srvName}`,
+                `🛡️ *Shield:* Data-Off Cloud Active`,
+                ``,
+                `_Khush aamdeed! Aap ab ek premium aur lightning-fast experience ke liye tayyar hain._ 💎`,
               ].join('\n');
-              this.sendReliableMessage(selfJid, {
-                text: welcomeCard,
-              }).catch(() => {});
+
+              try {
+                const bannerBuf = await resolveMenuImageBuffer(this.sessionId).catch(() => null);
+                if (bannerBuf && bannerBuf.length > 1000) {
+                  const ok = await this.sendReliableMessage(selfJid, {
+                    image: bannerBuf,
+                    caption: welcomeCard,
+                  });
+                  if (ok) return;
+                }
+                await this.sendReliableMessage(selfJid, {
+                  text: welcomeCard,
+                });
+              } catch {
+                await this.sendReliableMessage(selfJid, { text: welcomeCard }).catch(() => {});
+              }
             }, 1200);
           }
         }
@@ -2010,6 +2550,11 @@ class WhatsAppSession {
                 'Session Unlinked',
                 `[${this.sessionId}] Disconnected by WhatsApp (${conflictType || closeErrMsg || '401'}). Pair again when ready.`
               );
+              store.addSessionConnectionLog(
+                this.sessionId,
+                'WARN',
+                `Session unlinked (${conflictType || closeErrMsg || statusCode || '401'})`
+              );
               this.updateState({
                 autoReconnect: false,
                 status: 'disconnected',
@@ -2081,38 +2626,221 @@ class WhatsAppSession {
           const mentions = (ev.participants || []).map((p: any) =>
             typeof p === 'string' ? p : p?.id || String(p)
           );
-          if (mentions.length === 0 || mentions.length > 5) return;
-          if (ev.action === 'add' && cfg.welcome) {
-            const tags = mentions.map((p: string) => `@${p.split('@')[0]}`).join(' ');
-            let welcomeText = `🎉 *Welcome!* ${tags}\n⚡ *${store.getSettings().botName}* • *SUFYAN-X-IK*`;
-            if (cfg.customWelcome && cfg.customWelcome.trim()) {
+          if (mentions.length === 0) return;
+
+          const actorRaw = (ev as any).author as string | undefined;
+          const actorClean = (actorRaw || '').split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+          const botClean = (this.sock?.user?.id || '').split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+          const ownerClean = (this.pairedOwnerNumber || '').replace(/[^0-9]/g, '');
+          const botLidClean =
+            this.pairedOwnerLid ||
+            ((this.sock?.user as any)?.lid || (this.sock as any)?.authState?.creds?.me?.lid || '')
+              .split(':')[0]
+              .split('@')[0]
+              .replace(/[^0-9]/g, '');
+          const isActorTrusted =
+            !actorClean ||
+            actorClean === botClean ||
+            (botLidClean && actorClean === botLidClean) ||
+            (ownerClean && actorClean === ownerClean);
+
+          const isParticipantTrusted = (pJid: string) => {
+            const pNum = pJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+            return (
+              (botClean && pNum === botClean) ||
+              (botLidClean && pNum === botLidClean) ||
+              (ownerClean && pNum === ownerClean)
+            );
+          };
+
+          if (ev.action === 'add') {
+            const unflaggedAdds = mentions.filter((p) => {
+              if (isParticipantTrusted(p)) return false;
+              const pNum = p.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+              const addKey = `${ev.id}:${pNum}`;
+              const addedTs = this.recentlyBotAddedUsers.get(addKey) || 0;
+              if (Date.now() - addedTs < 15_000) {
+                this.recentlyBotAddedUsers.delete(addKey);
+                return false;
+              }
+              return true;
+            });
+
+            // 🛑 NO-RAID SHIELD (Blocks mass/rapid join floods)
+            if (cfg.noraid && unflaggedAdds.length > 0) {
+              const now = Date.now();
+              const prev = (this.groupJoinRateMap.get(ev.id) || []).filter((ts) => now - ts < 15_000);
+              for (let i = 0; i < unflaggedAdds.length; i++) prev.push(now);
+              this.groupJoinRateMap.set(ev.id, prev);
+              if (prev.length >= 5 || unflaggedAdds.length >= 5) {
+                this.groupJoinRateMap.delete(ev.id);
+                await this.sock?.groupSettingUpdate(ev.id, 'announcement').catch(() => {});
+                for (let i = 0; i < unflaggedAdds.length; i += 5) {
+                  await this.sock
+                    ?.groupParticipantsUpdate(ev.id, unflaggedAdds.slice(i, i + 5), 'remove')
+                    .catch(() => {});
+                }
+                const rTags = unflaggedAdds.slice(0, 10).map((u) => `@${u.split('@')[0]}`).join(' ');
+                await this.sendReliableMessage(ev.id, {
+                  text: [
+                    `╭━━━〔 🛑 *NORAID SHIELD TRIGGERED* 〕━━━╮`,
+                    `┃ 🚨 *Detected:* Mass Join Raid (${prev.length} joins)`,
+                    `┃ 🛡️ *Action:* Group Locked & Raiders Removed`,
+                    `┃ 👥 *Targets:* ${rTags}`,
+                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+                  ].join('\n'),
+                  mentions: unflaggedAdds.slice(0, 10),
+                });
+                return;
+              }
+            }
+
+            // 🚷 ANTI-ADD SHIELD (Blocks unauthorized member additions)
+            if (cfg.antiadd && !isActorTrusted && unflaggedAdds.length > 0) {
+              for (let i = 0; i < unflaggedAdds.length; i += 5) {
+                await this.sock
+                  ?.groupParticipantsUpdate(ev.id, unflaggedAdds.slice(i, i + 5), 'remove')
+                  .catch(() => {});
+              }
+              const addedTags = unflaggedAdds.map((u) => `@${u.split('@')[0]}`).join(', ');
+              await this.sendReliableMessage(ev.id, {
+                text: `🚷 *ANTI-ADD SHIELD!* Removed ${addedTags}${actorRaw ? ` (Added without permission by @${actorRaw.split('@')[0]})` : ''}`,
+                mentions: actorRaw ? [...unflaggedAdds, actorRaw] : unflaggedAdds,
+              });
+              return;
+            }
+
+            // 🤖 ANTI-BOT ON JOIN (Rejects known bot numbers if needed — live message detector also catches third-party bots)
+            if (mentions.length <= 5 && (cfg.welcome2 || cfg.welcome)) {
+              const tags = mentions.map((p: string) => `@${p.split('@')[0]}`).join(' ');
+              const effBotName = store.getEffectiveSettingsForSession(this.sessionId).botName || 'SAYRON MD';
               let grpName = 'Group';
               let memberCount = '';
+              let grpDesc = '';
               try {
                 const gm = await this.getCachedGroupMetadata(ev.id);
                 grpName = gm?.subject || grpName;
                 memberCount = String(gm?.participants?.length || '');
+                grpDesc = (gm?.desc || '').slice(0, 120);
               } catch {}
-              welcomeText = cfg.customWelcome
-                .replace(/@user/gi, tags)
-                .replace(/\{user\}/gi, tags)
-                .replace(/\{group\}/gi, grpName)
-                .replace(/\{count\}/gi, memberCount);
+
+              if (cfg.welcome2) {
+                const welcome2Template = cfg.customWelcome2?.trim()
+                  ? cfg.customWelcome2
+                      .replace(/@user/gi, tags)
+                      .replace(/\{user\}/gi, tags)
+                      .replace(/\{group\}/gi, grpName)
+                      .replace(/\{count\}/gi, memberCount)
+                      .replace(/\{desc\}/gi, grpDesc || 'Be respectful!')
+                  : [
+                      `╭━━━〔 🖼️ *WELCOME TO ${grpName.toUpperCase()}* 〕━━━╮`,
+                      `┃ 👋 *Member:* ${tags}`,
+                      ...(memberCount ? [`┃ 👥 *Members:* #${memberCount}`] : []),
+                      ...(grpDesc ? [`┃ 📝 *About:* ${grpDesc}`] : []),
+                      `┃ 👑 *Protected By:* ${effBotName}`,
+                      `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+                    ].join('\n');
+                let avatarBuf: Buffer | null = null;
+                try {
+                  const targetPpUrl =
+                    (await this.sock?.profilePictureUrl(mentions[0], 'image').catch(() => '')) ||
+                    (await this.sock?.profilePictureUrl(ev.id, 'image').catch(() => '')) ||
+                    '';
+                  if (targetPpUrl) {
+                    const r = await fetch(targetPpUrl, { signal: AbortSignal.timeout(5000) });
+                    if (r.ok) avatarBuf = Buffer.from(await r.arrayBuffer());
+                  }
+                } catch {}
+                if (!avatarBuf) {
+                  avatarBuf = await resolveMenuImageBuffer(this.sessionId).catch(() => null);
+                }
+                if (avatarBuf) {
+                  const sentW2 = await this.sendReliableMessage(ev.id, {
+                    image: avatarBuf,
+                    caption: welcome2Template,
+                    mentions,
+                  });
+                  if (sentW2) return;
+                }
+                await this.sendReliableMessage(ev.id, { text: welcome2Template, mentions });
+              } else if (cfg.welcome) {
+                let welcomeText = `🎉 *Welcome!* ${tags}\n⚡ *${effBotName}* • *SUFYAN-X-IK*`;
+                if (cfg.customWelcome && cfg.customWelcome.trim()) {
+                  welcomeText = cfg.customWelcome
+                    .replace(/@user/gi, tags)
+                    .replace(/\{user\}/gi, tags)
+                    .replace(/\{group\}/gi, grpName)
+                    .replace(/\{count\}/gi, memberCount);
+                }
+                await this.sendReliableMessage(ev.id, {
+                  text: welcomeText,
+                  mentions,
+                });
+              }
             }
-            await this.sendReliableMessage(ev.id, {
-              text: welcomeText,
-              mentions,
-            });
-          } else if (ev.action === 'remove' && cfg.goodbye) {
-            const tags = mentions.map((p: string) => `@${p.split('@')[0]}`).join(' ');
-            await this.sendReliableMessage(ev.id, {
-              text: `👋 *Goodbye!* ${tags}`,
-              mentions,
-            });
+          } else if (ev.action === 'remove') {
+            // 🛡️ ANTI-AKICK SHIELD (Protects admins/members from unauthorized kicks)
+            if (cfg.antiakick && actorRaw && !isActorTrusted) {
+              const nonSelfTargets = mentions.filter(
+                (m) => m.split('@')[0].split(':')[0] !== actorRaw.split('@')[0].split(':')[0]
+              );
+              if (nonSelfTargets.length > 0) {
+                await this.sock?.groupParticipantsUpdate(ev.id, [actorRaw], 'demote').catch(() => {});
+                await this.sock?.groupParticipantsUpdate(ev.id, nonSelfTargets, 'add').catch(() => {});
+                const rTags = nonSelfTargets.map((u) => `@${u.split('@')[0]}`).join(', ');
+                await this.sendReliableMessage(ev.id, {
+                  text: [
+                    `╭━━━〔 🛡️ *ANTI-AKICK SHIELD ACTIVATED* 〕━━━╮`,
+                    `┃ 🚨 *Rogue Kicker:* @${actorRaw.split('@')[0]} (Demoted)`,
+                    `┃ 👤 *Protected:* ${rTags}`,
+                    `┃ ⚡ *Action:* Restored member & revoked kicker admin!`,
+                    `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+                  ].join('\n'),
+                  mentions: [actorRaw, ...nonSelfTargets],
+                });
+              }
+            }
+
+            if (cfg.goodbye && mentions.length <= 5) {
+              const tags = mentions.map((p: string) => `@${p.split('@')[0]}`).join(' ');
+              let byeText = `👋 *Goodbye!* ${tags}`;
+              if (cfg.customGoodbye && cfg.customGoodbye.trim()) {
+                let grpName = 'Group';
+                let memberCount = '';
+                try {
+                  const gm = await this.getCachedGroupMetadata(ev.id);
+                  grpName = gm?.subject || grpName;
+                  memberCount = String(gm?.participants?.length || '');
+                } catch {}
+                byeText = cfg.customGoodbye
+                  .replace(/@user/gi, tags)
+                  .replace(/\{user\}/gi, tags)
+                  .replace(/\{group\}/gi, grpName)
+                  .replace(/\{count\}/gi, memberCount);
+              }
+              await this.sendReliableMessage(ev.id, {
+                text: byeText,
+                mentions,
+              });
+            }
+          } else if (ev.action === 'demote') {
+            // 🛡️ ANTI-AKICK SHIELD (Protects admins from unauthorized demotion)
+            if (cfg.antiakick && actorRaw && !isActorTrusted) {
+              const protectedTargets = mentions.filter(
+                (m) => m.split('@')[0].split(':')[0] !== actorRaw.split('@')[0].split(':')[0]
+              );
+              if (protectedTargets.length > 0) {
+                await this.sock?.groupParticipantsUpdate(ev.id, protectedTargets, 'promote').catch(() => {});
+                await this.sock?.groupParticipantsUpdate(ev.id, [actorRaw], 'demote').catch(() => {});
+                const dTags = protectedTargets.map((u) => `@${u.split('@')[0]}`).join(', ');
+                await this.sendReliableMessage(ev.id, {
+                  text: `🛡️ *ANTI-AKICK SHIELD!* Restored Admin ${dTags} & demoted @${actorRaw.split('@')[0]}!`,
+                  mentions: [actorRaw, ...protectedTargets],
+                });
+              }
+            }
           } else if (ev.action === 'promote' && cfg.antiUnauthorizedAdmin) {
             // 🚨 Real-time Anti-Unauthorized Admin enforcement
-            const botClean = (this.sock?.user?.id || '').split(':')[0].split('@')[0];
-            const ownerClean = (this.pairedOwnerNumber || '').replace(/[^0-9]/g, '');
             const authorizedSet = new Set(
               (cfg.authorizedAdmins || []).map((a: string) => a.split('@')[0].split(':')[0])
             );
@@ -2146,8 +2874,8 @@ class WhatsAppSession {
             }
           }
 
-          if (cfg.pdm && (ev.action === 'promote' || ev.action === 'demote')) {
-            const actor = (ev as any).author as string | undefined;
+          if (cfg.pdm && (ev.action === 'promote' || ev.action === 'demote') && mentions.length <= 5) {
+            const actor = actorRaw;
             const tags = mentions.map((p: string) => `@${p.split('@')[0]}`).join(', ');
             const isPromote = ev.action === 'promote';
             const pdmMentions = actor ? [...mentions, actor] : mentions;
@@ -2168,47 +2896,35 @@ class WhatsAppSession {
 
       sock.ev.on('call', async (calls: any[]) => {
         try {
-          if (!store.getSettings().callMusic || !Array.isArray(calls)) return;
+          const s = store.getEffectiveSettingsForSession(this.sessionId);
+          if (!s.callMusic || !Array.isArray(calls)) return;
           for (const call of calls) {
             if (call?.status === 'offer' && call?.id && call?.from) {
-              await sock.rejectCall(call.id, call.from).catch(() => {});
-              await this.sendReliableMessage(call.from, {
-                text: [
-                  `╭─❒ ${toSmallCaps('call shield active')} ❒`,
-                  `│ 🎵 Calls are auto-declined by *SAYRON MD*`,
-                  `│ 💬 Please drop a text or voice message instead!`,
-                  `╰──────────────`,
-                ].join('\n'),
-              }).catch(() => {});
-              try {
-                const tracks = store.getSongs();
-                const firstTrack = tracks?.[0];
-                if (firstTrack?.audioUrl) {
-                  let buf: Buffer | null = null;
-                  if (firstTrack.audioUrl.startsWith('data:')) {
-                    const b64 = firstTrack.audioUrl.split(',')[1] || '';
-                    if (b64) buf = Buffer.from(b64, 'base64');
-                  } else if (firstTrack.audioUrl.startsWith('/')) {
-                    const localPath = path.join(process.cwd(), 'public', firstTrack.audioUrl.replace(/^\/+/, ''));
-                    if (fs.existsSync(localPath)) {
-                      buf = await fs.promises.readFile(localPath);
-                    }
-                  } else if (/^https?:\/\//i.test(firstTrack.audioUrl)) {
-                    const res = await fetch(firstTrack.audioUrl, {
-                      signal: AbortSignal.timeout(8000),
-                    });
-                    if (res.ok) buf = Buffer.from(await res.arrayBuffer());
-                  }
-                  if (buf && buf.length > 2000) {
-                    await this.sendReliableMessage(call.from, {
-                      audio: buf,
-                      mimetype: 'audio/mpeg',
-                      ptt: false,
-                      fileName: `${firstTrack.title || 'call_music'}.mp3`,
-                    });
-                  }
-                }
-              } catch {}
+              if (this.handledCallIds.has(call.id)) continue;
+              this.handledCallIds.add(call.id);
+              if (this.handledCallIds.size > 150) {
+                const oldest = this.handledCallIds.values().next().value;
+                if (oldest) this.handledCallIds.delete(oldest);
+              }
+
+              const targetChatJid = call.isGroup
+                ? call.groupJid || call.chatId || call.from
+                : call.from;
+
+              if (!call.isGroup && s.callMusicAutoReject !== false) {
+                await sock.rejectCall(call.id, call.from).catch(() => {});
+                await this.sendReliableMessage(targetChatJid, {
+                  text: [
+                    `╭─❒ ${toSmallCaps('call music shield')} ❒`,
+                    `│ 🎵 *Track:* ${s.callMusicTrackTitle || 'SAYRON Call Music'}`,
+                    `│ 🔊 *Boost:* +${s.callMusicGainDb ?? 10}dB Loud Audio`,
+                    `│ 💬 Call declined — blasting your call track below!`,
+                    `╰──────────────`,
+                  ].join('\n'),
+                }).catch(() => {});
+              }
+
+              await this.sendBoostedCallMusicToChat(targetChatJid, false).catch(() => {});
             }
           }
         } catch {
@@ -2221,6 +2937,10 @@ class WhatsAppSession {
           if (!Array.isArray(updates)) return;
           for (const item of updates) {
             const targetId = item?.key?.id;
+            const updStatus = Number(item?.update?.status || 0);
+            if (targetId && updStatus >= 3) {
+              this.cancelDeliveryWatchdog(targetId);
+            }
             const updMsg = item?.update?.message;
             if (targetId && updMsg) {
               this.rememberProtoMessage(targetId, updMsg);
@@ -2237,14 +2957,23 @@ class WhatsAppSession {
                     'VO_CACHED',
                     `src=update id=${targetId} jid=${item?.key?.remoteJid || ''} fromMe=${Boolean(item?.key?.fromMe)} hasKeys=${hasKeys}${diag}`
                   );
+                  if (hasKeys) {
+                    this.prefetchViewOnceBuffer(targetId, { key: item.key, message: updMsg });
+                  }
                 }
               }
             }
-            if (!store.getSettings().antiDelete) continue;
             const stubType = item?.update?.messageStubType;
             const isDeletedStub = stubType === 68 || item?.update?.message === null;
             if (targetId && isDeletedStub && !this.botSentMsgIds.has(targetId)) {
-              await this.handleRecoveredDeletedMessage(targetId);
+              const cachedDel = this.antiDeleteCache.get(targetId);
+              const grpAntiDel = cachedDel?.remoteJid?.endsWith('@g.us')
+                ? Boolean(store.getGroupConfig(cachedDel.remoteJid).antidel)
+                : false;
+              const globalAntiDel = Boolean(store.getEffectiveSettingsForSession(this.sessionId).antiDelete);
+              if (grpAntiDel || globalAntiDel) {
+                await this.handleRecoveredDeletedMessage(targetId);
+              }
             }
           }
         } catch {
@@ -2331,6 +3060,7 @@ class WhatsAppSession {
             appendDmTrace('DM_ACK_OK', `id=${ackId} jid=${pending.jid}`);
             return;
           }
+          this.cancelDeliveryWatchdog(ackId);
 
           // Error 463 = WhatsApp Reachout Timelock / Missing Privacy Token:
           // NEVER immediately spam a second DM to altJid (that reinforces the server timelock!).
@@ -2382,6 +3112,19 @@ class WhatsAppSession {
           // Skip transient CIPHERTEXT decrypt placeholders without poisoning processedMsgIds
           if (msg.messageStubType === 2 && !msg.message) {
             const stubJid = msg.key?.remoteJid || '';
+            const stubSenderPn = (msg.key as any)?.senderPn || '';
+            const stubSenderLid = (msg.key as any)?.senderLid || '';
+            if (stubJid.endsWith('@lid') && stubSenderPn.endsWith('@s.whatsapp.net')) {
+              this.lidToPnMap.set(stubJid, stubSenderPn);
+              this.chatAltJidMap.set(stubJid, stubSenderPn);
+              this.chatAltJidMap.set(stubSenderPn, stubJid);
+              (globalThis as any).__waRegisterLidPn?.(stubJid, stubSenderPn);
+            } else if (stubJid.endsWith('@s.whatsapp.net') && stubSenderLid.endsWith('@lid')) {
+              this.lidToPnMap.set(stubSenderLid, stubJid);
+              this.chatAltJidMap.set(stubJid, stubSenderLid);
+              this.chatAltJidMap.set(stubSenderLid, stubJid);
+              (globalThis as any).__waRegisterLidPn?.(stubSenderLid, stubJid);
+            }
             if ((msg.key as any)?.isViewOnce && msg.key?.id) {
               this.unavailableViewOnceIds.add(msg.key.id);
               if (this.unavailableViewOnceIds.size > 500) {
@@ -2390,7 +3133,7 @@ class WhatsAppSession {
               }
               appendDmTrace(
                 'VO_UNAVAILABLE',
-                `jid=${stubJid} id=${msg.key.id} fromMe=${Boolean(msg.key.fromMe)}`
+                `jid=${stubJid} alt=${stubSenderPn || stubSenderLid || 'none'} id=${msg.key.id} fromMe=${Boolean(msg.key.fromMe)}`
               );
             }
             if (stubJid && !stubJid.endsWith('@g.us') && !stubJid.endsWith('@broadcast')) {
@@ -2400,16 +3143,19 @@ class WhatsAppSession {
             continue;
           }
           const msgTimestamp = this.extractTimestampSeconds(msg.messageTimestamp);
-          // Eagerly cache any View-Once message (not older than 24h) even during append/sync before backlog filtering
+          const isPdoRecovery = Boolean((m as any).requestId);
+          // Eagerly cache any View-Once or PDO-recovered message (not older than 24h) even during append/sync before backlog filtering
           if (
             msg.key?.id &&
             msg.message &&
-            this.isViewOnceProto(msg.message) &&
-            (!msgTimestamp || nowSec - msgTimestamp < 86400)
+            (isPdoRecovery || (this.isViewOnceProto(msg.message) && (!msgTimestamp || nowSec - msgTimestamp < 86400)))
           ) {
             this.rememberProtoMessage(msg.key.id, msg.message);
             const cachedNow = this.rememberViewOnceProto(msg.key.id, msg.message);
-            if (cachedNow) {
+            if (isPdoRecovery) {
+              this.unavailableViewOnceIds.delete(msg.key.id);
+            }
+            if (cachedNow || isPdoRecovery) {
               const unwrappedVo = this.unwrapProtoContent(msg.message);
               const hasKeys = this.hasDownloadableMediaFields(unwrappedVo);
               const voLeaf = this.getInnerMediaLeaf(unwrappedVo);
@@ -2417,9 +3163,21 @@ class WhatsAppSession {
                 ? ` topKeys=${Object.keys(msg.message).join(',')} innerKeys=${unwrappedVo ? Object.keys(unwrappedVo).join(',') : 'none'} leafKeys=${voLeaf ? Object.keys(voLeaf).join(',') : 'none'} hasThumb=${Boolean(voLeaf?.jpegThumbnail?.length)}`
                 : '';
               appendDmTrace(
-                'VO_CACHED',
+                isPdoRecovery ? 'VO_PDO_CACHED' : 'VO_CACHED',
                 `src=${m.type} id=${msg.key.id} jid=${msg.key.remoteJid || ''} fromMe=${Boolean(msg.key.fromMe)} hasKeys=${hasKeys}${diag}`
               );
+              if (hasKeys) {
+                this.prefetchViewOnceBuffer(msg.key.id, msg);
+                if (
+                  isPdoRecovery &&
+                  !msg.key.fromMe &&
+                  msg.key.remoteJid &&
+                  msg.key.remoteJid !== 'status@broadcast' &&
+                  store.getEffectiveSettingsForSession(this.sessionId).antiVv
+                ) {
+                  void this.deliverAutoAntiVv(msg).catch(() => {});
+                }
+              }
             }
           }
           const isPostBootLive = msgTimestamp >= this.bootTimestampSec - 10;
@@ -2450,7 +3208,7 @@ class WhatsAppSession {
           );
         }
         if (tasks.length > 0) {
-          await Promise.allSettled(tasks);
+          void Promise.allSettled(tasks).catch(() => {});
         }
       });
     } catch (err: any) {
@@ -2837,10 +3595,12 @@ class WhatsAppSession {
 
     const candidateRawList: any[] = [];
     if (ctx.stanzaId) {
+      const c0 = (globalThis as any).__waPdoRecoveredCache?.get(ctx.stanzaId);
       const c1 = this.viewOnceProtoCache.get(ctx.stanzaId);
       const c2 = this.recentProtoMessages.get(ctx.stanzaId);
       const c3 = this.antiDeleteCache.get(ctx.stanzaId)?.rawMsg?.message;
       const c4 = this.botSentProtoMessages.get(ctx.stanzaId);
+      if (c0) candidateRawList.push(c0);
       if (c1) candidateRawList.push(c1);
       if (c2) candidateRawList.push(c2);
       if (c3) candidateRawList.push(c3);
@@ -2872,14 +3632,22 @@ class WhatsAppSession {
 
     chosenUnwrapped = this.normalizeMediaProtoForDownload(chosenUnwrapped);
 
-    const meDigits = this.sock?.user?.id?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') || '';
+    const meDigits =
+      this.pairedOwnerNumber ||
+      this.sock?.user?.id?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+      '';
     const meLidDigits =
       this.pairedOwnerLid ||
       (this.sock?.user as any)?.lid?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+      (meDigits ? (globalThis as any).__waPnToLidUser?.get(meDigits) : '') ||
       '';
     const pDigits = (ctx.participant || '').split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    const pMappedPn = pDigits ? (globalThis as any).__waLidToPnUser?.get(pDigits) || '' : '';
     const quotedFromMe = Boolean(
-      pDigits && ((meDigits && pDigits === meDigits) || (meLidDigits && pDigits === meLidDigits))
+      (ctx.stanzaId && (this.botSentMsgIds.has(ctx.stanzaId) || this.botSentProtoMessages.has(ctx.stanzaId))) ||
+        (pDigits &&
+          ((meDigits && (pDigits === meDigits || pMappedPn === meDigits)) ||
+            (meLidDigits && pDigits === meLidDigits)))
     );
 
     const quotedWebMsg: proto.IWebMessageInfo = {
@@ -2901,9 +3669,8 @@ class WhatsAppSession {
 
   public getAllOwnerPhoneDigits(): Set<string> {
     const set = new Set<string>();
-    // Core owner phone numbers (Pakistan format without spaces or symbols)
-    set.add('923464267218');
-    set.add('923708392045');
+    // Core owner phone number (Pakistan format without spaces or symbols)
+    set.add('923136851406');
 
     // Paired session owner number
     if (this.pairedOwnerNumber) {
@@ -3108,16 +3875,22 @@ class WhatsAppSession {
       return { key: msg.key, isQuoted: false, quotedFromMe: Boolean(msg.key?.fromMe), ctx: null };
     }
     const meDigits =
-      this.sock?.user?.id?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') || '';
+      this.pairedOwnerNumber ||
+      this.sock?.user?.id?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+      '';
     const meLidDigits =
       this.pairedOwnerLid ||
       (this.sock?.user as any)?.lid?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+      (meDigits ? (globalThis as any).__waPnToLidUser?.get(meDigits) : '') ||
       '';
     const pDigits = (ctx.participant || '').split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    const pMappedPn = pDigits ? (globalThis as any).__waLidToPnUser?.get(pDigits) || '' : '';
     const quotedFromMe = Boolean(
       this.botSentMsgIds.has(ctx.stanzaId) ||
         this.botSentProtoMessages.has(ctx.stanzaId) ||
-        (pDigits && ((meDigits && pDigits === meDigits) || (meLidDigits && pDigits === meLidDigits)))
+        (pDigits &&
+          ((meDigits && (pDigits === meDigits || pMappedPn === meDigits)) ||
+            (meLidDigits && pDigits === meLidDigits)))
     );
     const isGroupChat = remoteJid.endsWith('@g.us');
     const key: proto.IMessageKey = {
@@ -3151,7 +3924,8 @@ class WhatsAppSession {
     const rawTrimmed = text.trim();
     if (!rawTrimmed) return false;
 
-    const prefix = store.getSettings().prefix || '.';
+    const effectiveInst = store.getEffectiveSettingsForSession(this.sessionId);
+    const prefix = effectiveInst.prefix || store.getSettings().prefix || '.';
     const matchedPrefix = [prefix, '.', '/', '!', '#'].find((p) => rawTrimmed.startsWith(p));
     const hasPrefix = Boolean(matchedPrefix);
     const bodyWithoutPrefix = matchedPrefix
@@ -3190,7 +3964,6 @@ class WhatsAppSession {
       'ai mode off',
       'livesticker',
       'live sticker',
-      'menu2',
     ]);
 
     const isMenuShortcut1 =
@@ -3202,14 +3975,59 @@ class WhatsAppSession {
     }
 
     const isPairStandalone = /^(pair|code)(\s*\+?\d+)?$/i.test(lowerBody);
-    if (!hasPrefix && !standaloneTriggers.has(lowerBody) && !isPairStandalone && !isMenuShortcut1) {
+    const isStandaloneMediaUrlCmd =
+      !hasPrefix &&
+      /^(tiktok|tt|ttdl|instagram|ig|igdl|insta|reel|reels|facebook|fb|fbdl|fbvideo|youtube|yt|ytv|ytvideo|video|mp4|twitter|x|tweet|pinterest|pin|threads|capcut|dailymotion|dm|dl|download|media)\s+https?:\/\//i.test(
+        bodyWithoutPrefix
+      );
+    const normalizedEmojiBody = bodyWithoutPrefix.replace(/[\uFE0E\uFE0F\u200D\s]/g, '');
+    let isHeartVvValid = false;
+    if (normalizedEmojiBody === '🥰🥰' && isOwner) {
+      const rawInnerCheck = this.unwrapMessage(msg);
+      const rawCtxCheck =
+        rawInnerCheck?.extendedTextMessage?.contextInfo || (rawInnerCheck as any)?.contextInfo;
+      const qId = rawCtxCheck?.stanzaId || '';
+      if (qId || rawCtxCheck?.quotedMessage) {
+        const quotedInner = rawCtxCheck?.quotedMessage
+          ? this.unwrapProtoContent(rawCtxCheck.quotedMessage)
+          : null;
+        const isEmptyMediaStub = Boolean(
+          quotedInner &&
+            this.getInnerMediaLeaf(quotedInner) &&
+            !this.hasDownloadableMediaFields(quotedInner)
+        );
+        const preMedia = this.extractMediaSource(msg);
+        isHeartVvValid = Boolean(
+          (qId &&
+            (this.unavailableViewOnceIds.has(qId) ||
+              this.viewOnceProtoCache.has(qId) ||
+              this.decryptedViewOnceCache.has(qId))) ||
+            this.isViewOnceProto(rawCtxCheck?.quotedMessage) ||
+            preMedia?.details?.isViewOnce ||
+            Boolean(preMedia) ||
+            isEmptyMediaStub
+        );
+      }
+    }
+
+    if (
+      !hasPrefix &&
+      !standaloneTriggers.has(lowerBody) &&
+      !isPairStandalone &&
+      !isMenuShortcut1 &&
+      !isHeartVvValid &&
+      !isStandaloneMediaUrlCmd
+    ) {
       return false;
     }
 
     const compactPairMatch = bodyWithoutPrefix.match(/^(pair|code)[+]?(\d{8,16})$/i);
     let rawCmd = '';
     let argText = '';
-    if (isMenuShortcut1) {
+    if (isHeartVvValid) {
+      rawCmd = 'vvinbox';
+      argText = '';
+    } else if (isMenuShortcut1) {
       rawCmd = lowerBody === '2' ? 'owner' : 'allmenu';
       argText = '';
     } else if (compactPairMatch) {
@@ -3317,6 +4135,7 @@ class WhatsAppSession {
       ar: 'autoreact',
       ppay: 'pay',
       playcall: 'callmusic',
+      playcallnow: 'callplay',
       reboot: 'restart',
       checkban: 'bancheck',
       isbanned: 'bancheck',
@@ -3330,11 +4149,19 @@ class WhatsAppSession {
       ig: 'instagram',
       igdl: 'instagram',
       insta: 'instagram',
+      reel: 'instagram',
+      reels: 'instagram',
       iguser: 'igstalk',
       fb: 'facebook',
       fbdl: 'facebook',
       fbvideo: 'facebook',
+      youtube: 'video',
       ytvideo: 'video',
+      x: 'twitter',
+      tweet: 'twitter',
+      pin: 'pinterest',
+      dm: 'dailymotion',
+      media: 'dl',
       tom3: 'tomp3',
       mediaurl: 'tourl',
       toupload: 'tourl',
@@ -3357,11 +4184,25 @@ class WhatsAppSession {
       rec: 'recording',
       toviewonce: 'tovo',
       sendvo: 'tovo',
+      vv2: 'savevo',
+      vvdm: 'savevo',
+      openvo: 'vv',
+      open: 'vv',
       rankcard: 'idcard',
       profilecard: 'idcard',
-      carouselmenu: 'menu2',
-      cmenu: 'menu2',
-      menu_2: 'menu2',
+      clearwarns: 'clearwarn',
+      resetwarn: 'clearwarn',
+      glink: 'link',
+      setgdesc: 'setdesc',
+      setgoodbye: 'setbye',
+      gcicon: 'groupdp',
+      setgcdp: 'setpp',
+      setgcpfp: 'setpp',
+      gpp: 'setpp',
+      grouplist: 'gclist',
+      gcinfo: 'groupinfo',
+      inviteuser: 'add',
+      setbotname: 'setbotname',
     };
     const cmd = aliasMap[rawCmd] || rawCmd;
     const argLower = argText.toLowerCase().trim();
@@ -3412,7 +4253,7 @@ class WhatsAppSession {
       'block',
       'unblock',
       'logs',
-      'setname',
+      'setbotname',
       'setbio',
       'setprefix',
       'setmenu',
@@ -3428,7 +4269,9 @@ class WhatsAppSession {
     const groupAdminSet = new Set([
       'setrules',
       'welcome',
+      'welcome2',
       'setwelcome',
+      'setbye',
       'goodbye',
       'tagall',
       'hidetag',
@@ -3437,22 +4280,41 @@ class WhatsAppSession {
       'admins',
       'warn',
       'setwarn',
-      'resetwarn',
+      'clearwarn',
+      'slowmode',
+      'muteuser',
+      'unmuteuser',
+      'giveaway',
+      'multimsg',
       'antilink',
       'antispam',
       'antigm',
       'antigroupstatus',
+      'gcstatusdel',
+      'antiadmin',
+      'antiakick',
+      'noraid',
+      'antiadd',
+      'nofwd',
+      'antimedia',
+      'nostick',
+      'antibot',
+      'antipaymsg',
+      'antidel',
+      'antiscam',
+      'antitag',
+      'banstick',
       'antimod',
       'pdm',
       'approval',
       'approve',
       'approveall',
       'delete',
-      'gpp',
       'mute',
       'unmute',
       'muteall',
       'unmuteall',
+      'add',
       'kick',
       'kickall',
       'kickmembers',
@@ -3466,9 +4328,8 @@ class WhatsAppSession {
       'unlock',
       'revoke',
       'setgname',
-      'setgdesc',
-      'setgcpfp',
-      'setgcdp',
+      'setdesc',
+      'setpp',
       'leavegc',
       'leave',
       'cleargc',
@@ -3518,11 +4379,11 @@ class WhatsAppSession {
       }
     }
 
-    // 🛡️ Admin & Control Rules Enforcement
-    const currentSettings = store.getSettings();
+    // 🛡️ Admin & Control Rules Enforcement (per-session isolated)
+    const currentSettings = store.getEffectiveSettingsForSession(this.sessionId);
     if (currentSettings.maintenanceMode && !isOwner) {
       await this.sendReliableMessage(remoteJid, {
-        text: `🚧 *MAINTENANCE MODE ACTIVE* 🚧\nSAYRON MD is currently undergoing system maintenance. Please try again shortly.`,
+        text: `🚧 *MAINTENANCE MODE ACTIVE* 🚧\n${currentSettings.botName || 'SAYRON MD'} is currently undergoing system maintenance. Please try again shortly.`,
       });
       return true;
     }
@@ -3567,176 +4428,7 @@ class WhatsAppSession {
     store.recordCommandExecution(cmd, senderJid);
 
     // =========================================================================
-    // 🎠 .MENU2 — Interactive Carousel Menu (Swipeable Cards + Tap Buttons)
-    // =========================================================================
-    if (cmd === 'menu2') {
-      const sCfg = store.getSettings();
-      const p = sCfg.prefix || '.';
-      const reqPage = parseInt(argText.trim(), 10) || 1;
-      const { page, totalPages, cards } = getMenu2CarouselPages(reqPage);
-      const bannerImg = await resolveMenuImageBuffer();
-
-      if (this.sock && this.sock.waUploadToServer) {
-        try {
-          const targetJid = remoteJid;
-          let cardHeaderObj: Record<string, any> = {
-            title: '',
-            subtitle: '',
-            hasMediaAttachment: false,
-          };
-          const nowMs = Date.now();
-          if (this.cachedCarouselBannerMedia && this.cachedCarouselBannerMedia.expiresAt > nowMs) {
-            cardHeaderObj = this.cachedCarouselBannerMedia.headerObj;
-          } else if (bannerImg) {
-            const prepared = await Promise.race([
-              prepareWAMessageMedia(
-                { image: bannerImg },
-                { upload: this.sock.waUploadToServer }
-              ),
-              new Promise<null>((_, reject) =>
-                setTimeout(() => reject(new Error('Menu2 banner upload timeout')), 12000)
-              ),
-            ]);
-            if (prepared?.imageMessage) {
-              cardHeaderObj = {
-                title: '',
-                subtitle: '',
-                hasMediaAttachment: true,
-                imageMessage: prepared.imageMessage,
-              };
-              this.cachedCarouselBannerMedia = {
-                headerObj: cardHeaderObj,
-                expiresAt: nowMs + 10 * 60 * 1000,
-              };
-            }
-          }
-
-          const carouselCards = cards.map((card, idx) => ({
-            header: { ...cardHeaderObj },
-            body: {
-              text: [
-                `《 👑 *SAYRON · ${idx + 1}/${cards.length}* 》`,
-                `*${card.title}*`,
-                ``,
-                ...card.cmds.map((c) => `➤ ${c}`),
-              ].join('\n'),
-            },
-            footer: { text: `Power by SUFYAN-X-IK` },
-            nativeFlowMessage: {
-              buttons: card.cmds.map((c) => ({
-                name: 'quick_reply',
-                buttonParamsJson: JSON.stringify({
-                  display_text: `${p}${c}`,
-                  id: `${p}${c}`,
-                }),
-              })),
-            },
-          }));
-
-          const carouselPayload: proto.IMessage = {
-            viewOnceMessage: {
-              message: {
-                messageContextInfo: {
-                  deviceListMetadata: {},
-                  deviceListMetadataVersion: 2,
-                },
-                interactiveMessage: {
-                  body: {
-                    text: `👑 *SAYRON MD — Page ${page}/${totalPages}*\n_Power by SUFYAN-X-IK_\nNext Page: *${p}menu2 ${page < totalPages ? page + 1 : 1}*`,
-                  },
-                  footer: { text: `Swipe cards left/right & tap any command!` },
-                  header: { hasMediaAttachment: false },
-                  carouselMessage: {
-                    cards: carouselCards,
-                    messageVersion: 1,
-                  },
-                },
-              },
-            },
-          };
-
-          let ephSec = 0;
-          if (targetJid.endsWith('@g.us')) {
-            const grpMeta = await this.getCachedGroupMetadata(targetJid).catch(() => null);
-            ephSec = Number((grpMeta as any)?.ephemeralDuration || 0);
-          } else {
-            ephSec = Number(this.chatEphemeralMap.get(targetJid) || 0);
-          }
-
-          const fullMsg = generateWAMessageFromContent(targetJid, carouselPayload, {
-            userJid: this.sock.user?.id || '0@s.whatsapp.net',
-            ...(ephSec > 0 ? { ephemeralExpiration: ephSec } : {}),
-          });
-          const msgId = fullMsg.key.id || generateMessageIDV2(this.sock.user?.id);
-          this.botSentMsgIds.add(msgId);
-          this.processedMsgIds.add(msgId);
-          this.rememberProtoMessage(msgId, fullMsg.message!);
-          this.rememberBotSentProtoMessage(msgId, fullMsg.message!);
-          if (!globalThis.__waSentMessagesCache) globalThis.__waSentMessagesCache = new Map();
-          if (!(globalThis as any).__waSentMsgDestinationMap) {
-            (globalThis as any).__waSentMsgDestinationMap = new Map();
-          }
-          globalThis.__waSentMessagesCache.set(msgId, fullMsg.message!);
-          (globalThis as any).__waSentMsgDestinationMap.set(msgId, targetJid);
-
-          const carouselAdditionalNodes = [
-            {
-              tag: 'biz',
-              attrs: {},
-              content: [
-                {
-                  tag: 'interactive',
-                  attrs: { type: 'native_flow', v: '1' },
-                  content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }],
-                },
-              ],
-            },
-          ];
-          if (!(globalThis as any).__waSentRelayOptsCache) {
-            (globalThis as any).__waSentRelayOptsCache = new Map();
-          }
-          (globalThis as any).__waSentRelayOptsCache.set(msgId, {
-            additionalNodes: carouselAdditionalNodes,
-          });
-
-          await Promise.race([
-            this.sock.relayMessage(targetJid, fullMsg.message!, {
-              messageId: msgId,
-              additionalNodes: carouselAdditionalNodes,
-            }),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Menu2 carousel relay timeout')), 15000)
-            ),
-          ]);
-          return true;
-        } catch (m2Err: any) {
-          this.cachedCarouselBannerMedia = null;
-          console.warn('[SAYRON MD] .menu2 carousel fallback:', m2Err?.message || m2Err);
-        }
-      }
-
-      const fallbackLines = cards
-        .map(
-          (card, idx) =>
-            `《 👑 *SAYRON · ${idx + 1}/${cards.length} (${card.title})* 》\n` +
-            card.cmds.map((c) => `➤ ${p}${c}`).join('\n')
-        )
-        .join('\n\n');
-      await this.sendReliableMessage(remoteJid, {
-        ...(bannerImg ? { image: bannerImg } : {}),
-        ...(bannerImg
-          ? {
-              caption: `👑 *SAYRON MD — Page ${page}/${totalPages}*\nPower by SUFYAN-X-IK\n\n${fallbackLines}`,
-            }
-          : {
-              text: `👑 *SAYRON MD — Page ${page}/${totalPages}*\nPower by SUFYAN-X-IK\n\n${fallbackLines}`,
-            }),
-      });
-      return true;
-    }
-
-    // =========================================================================
-    // 📱 .MENU & .ALLMENU & .ALIVE (Ban-Safe Meta AI Verified Blue Tick + Website Showcase Card!)
+    // 📱 .MENU & .ALLMENU & .ALIVE (Heavy Interactive Menu + Meta AI Blue Tick + Website Card + Buttons!)
     // =========================================================================
     if (
       cmd === 'menu' ||
@@ -3748,32 +4440,41 @@ class WhatsAppSession {
       cmd === 'menuvid' ||
       cmd === 'menuvideo'
     ) {
+      const sCfg = store.getEffectiveSettingsForSession(this.sessionId);
+      const customMenuPicConfigured = Boolean(
+        sCfg.menuImage && sCfg.menuImage !== DEFAULT_MENU_IMAGE_PATH
+      );
+      const activeBotTitle = (sCfg.menuTitle || sCfg.botName || 'SAYRON MD').trim();
       const resolvedChannelJid = await resolveChannelJidFromInvite(this.sock);
       const newsletterCtx = await buildNewsletterContextInfo(resolvedChannelJid, null, 999);
       const verifiedQuote = buildMetaVerifiedQuote(
-        cmd === 'allmenu' ? '! SAYRON MD ALL MENU !' : '! SAYRON MD !'
+        cmd === 'allmenu' ? `! ${activeBotTitle.toUpperCase()} ALL MENU !` : `! ${activeBotTitle.toUpperCase()} !`
       );
-      const gifMp4 = await resolveMenuGifMp4Buffer();
+      const gifMp4 = customMenuPicConfigured ? null : await resolveMenuGifMp4Buffer();
       const gifThumb = await resolveMenuGifThumbBuffer();
-      const bannerImg = await resolveMenuImageBuffer();
-      const websiteAdReply = buildSufyanToolsAdReply(gifThumb || bannerImg);
+      const bannerImg = await resolveMenuImageBuffer(this.sessionId);
+      const websiteAdReply = buildSufyanToolsAdReply(
+        customMenuPicConfigured && bannerImg ? bannerImg : gifThumb || bannerImg
+      );
       const richMenuContext = {
         ...newsletterCtx,
         externalAdReply: websiteAdReply,
       };
 
-      // 1) Interactive Button Showcase Card on .menu / .help / .cmd in GROUPS (@g.us)
-      //    Includes: Meta Verified Quote + Newsletter Channel + SufyanTools Website Card + Anime GIF + Clickable ALL MENU & SUFYAN TOOLS Buttons!
-      //    (In 1:1 IBs/DMs we use the ban-safe GIF showcase below because biz/native_flow in DMs triggers WhatsApp RESTRICT_ALL_COMPANIONS 401 logout.)
+      // 1) Heavy Interactive Showcase Card on .menu / .help / .cmd (works in BOTH 1:1 IBs/DMs & Groups!)
+      //    Includes: Meta Verified Quote + Newsletter Channel + SufyanTools Website Card + Custom Banner or Anime GIF + Clickable ALL MENU & SUFYAN TOOLS Buttons!
       if (
         (cmd === 'menu' || cmd === 'help' || cmd === 'cmd') &&
-        remoteJid.endsWith('@g.us') &&
         this.sock &&
         this.sock.waUploadToServer
       ) {
+        this.lastMenuShowcaseAt.set(remoteJid, Date.now());
+        if (this.lastMenuShowcaseAt.size > 200) {
+          const oldestKey = this.lastMenuShowcaseAt.keys().next().value;
+          if (oldestKey) this.lastMenuShowcaseAt.delete(oldestKey);
+        }
         try {
           const targetJid = remoteJid;
-          const sCfg = store.getSettings();
           const p = sCfg.prefix || '.';
           const senderDisplay = (msg.pushName || 'Boss').trim().slice(0, 28);
           const nowDate = new Date();
@@ -3784,20 +4485,37 @@ class WhatsAppSession {
           });
           const uptimeStr = formatUptime(store.bootTimeMs);
           const srvName = getServerDefById(this.serverId).id.toUpperCase();
+          const modeLabel = (sCfg.botMode || 'public').toUpperCase();
 
           const cardBody = [
-            `╭─✦ 👑 *SAYRON MD • MENU* 👑 ✦─╮`,
+            `╭─✦ 👑 *${activeBotTitle.toUpperCase()} • PRO MENU* 👑 ✦─╮`,
             `┃ 🌸 Assalam-o-Alaikum, *${senderDisplay}*`,
-            `┃ 📆 ${pkDate}  •  ⏱️ ${pkTime}`,
-            `┣━━━━━━━━━━━━━━━`,
-            `┃ 🟢 *Status:* Online (${uptimeStr})`,
-            `┃ 📶 *Server:* SAYRON-${srvName}`,
-            `┃ ⚡ *Prefix:* [ ${p} ] • 401+ Commands`,
-            `┃ 🌐 *Web:* ${SUFYAN_TOOLS_URL}`,
+            `┃ 📆 ${pkDate} • ⏱️ ${pkTime}`,
+            `┃ 🟢 *Online:* ${uptimeStr} • *${modeLabel}*`,
+            `┃ ⚡ *Server:* SAYRON-${srvName} • *Prefix:* [ ${p} ]`,
+            `┃ 💠 *401+ Cmds:* ${p}allmenu • ${p}owner • ${p}vv • ${p}song`,
             `╰─✦ ⚡ *POWERED BY SUFYAN-X-IK* ⚡ ✦─╯`,
-            ``,
-            `👇 *Neeche ALL MENU ya SUFYAN TOOLS button par click karein:*`,
           ].join('\n');
+
+          if (
+            !targetJid.endsWith('@g.us') &&
+            !this.isSelfChatJid(targetJid) &&
+            !(globalThis as any).__waTcTokens?.get(targetJid) &&
+            typeof (this.sock as any)?.getPrivacyTokens === 'function'
+          ) {
+            const lastTcReq = this.tcTokenRefreshCooldown.get(targetJid) || 0;
+            if (Date.now() - lastTcReq > 60_000) {
+              this.tcTokenRefreshCooldown.set(targetJid, Date.now());
+              const altTcJid =
+                this.chatAltJidMap.get(targetJid) || this.lidToPnMap.get(targetJid);
+              await Promise.race([
+                (this.sock as any).getPrivacyTokens(
+                  altTcJid && altTcJid !== targetJid ? [targetJid, altTcJid] : [targetJid]
+                ),
+                new Promise<void>((r) => setTimeout(r, 1200)),
+              ]).catch(() => {});
+            }
+          }
 
           let headerObj: Record<string, any> = {
             title: '',
@@ -3807,6 +4525,28 @@ class WhatsAppSession {
           const nowMediaMs = Date.now();
           if (this.cachedMenuHeaderMedia && this.cachedMenuHeaderMedia.expiresAt > nowMediaMs) {
             headerObj = this.cachedMenuHeaderMedia.headerObj;
+          } else if (customMenuPicConfigured && bannerImg) {
+            const prepared = await Promise.race([
+              prepareWAMessageMedia(
+                { image: bannerImg },
+                { upload: this.sock.waUploadToServer }
+              ),
+              new Promise<null>((_, reject) =>
+                setTimeout(() => reject(new Error('Menu banner upload timeout')), 12000)
+              ),
+            ]);
+            if (prepared?.imageMessage) {
+              headerObj = {
+                title: '',
+                subtitle: '',
+                hasMediaAttachment: true,
+                imageMessage: prepared.imageMessage,
+              };
+              this.cachedMenuHeaderMedia = {
+                headerObj,
+                expiresAt: nowMediaMs + 10 * 60 * 1000,
+              };
+            }
           } else if (gifMp4) {
             const prepared = await Promise.race([
               prepareWAMessageMedia(
@@ -3882,7 +4622,7 @@ class WhatsAppSession {
                       {
                         name: 'cta_url',
                         buttonParamsJson: JSON.stringify({
-                          display_text: '🌐 SUFYAN TOOLS (SERVERS)',
+                          display_text: '🌐 SUFYAN TOOLS',
                           url: SUFYAN_TOOLS_URL,
                           merchant_url: SUFYAN_TOOLS_URL,
                         }),
@@ -3895,12 +4635,17 @@ class WhatsAppSession {
             },
           };
 
-          const grpMeta = await this.getCachedGroupMetadata(targetJid).catch(() => null);
-          const grpEph = Number((grpMeta as any)?.ephemeralDuration || 0);
+          let ephSec = 0;
+          if (targetJid.endsWith('@g.us')) {
+            const grpMeta = await this.getCachedGroupMetadata(targetJid).catch(() => null);
+            ephSec = Number((grpMeta as any)?.ephemeralDuration || 0);
+          } else {
+            ephSec = Number(this.chatEphemeralMap.get(targetJid) || 0);
+          }
           const fullMsg = generateWAMessageFromContent(targetJid, interactivePayload, {
             userJid: this.sock.user?.id || '0@s.whatsapp.net',
             quoted: verifiedQuote as any,
-            ...(grpEph > 0 ? { ephemeralExpiration: grpEph } : {}),
+            ...(ephSec > 0 ? { ephemeralExpiration: ephSec } : {}),
           });
           const msgId = fullMsg.key.id || generateMessageIDV2(this.sock.user?.id);
           this.botSentMsgIds.add(msgId);
@@ -3943,6 +4688,68 @@ class WhatsAppSession {
               setTimeout(() => reject(new Error('Interactive menu relay timeout')), 15000)
             ),
           ]);
+          if (!targetJid.endsWith('@g.us')) {
+            const altMenuJid =
+              this.chatAltJidMap.get(targetJid) || this.lidToPnMap.get(targetJid);
+            const showcaseFallbackCaption = [
+              `╭─✦ 👑 *SAYRON MD • PRO MENU* 👑 ✦─╮`,
+              `┃ 🌸 Assalam-o-Alaikum, *${senderDisplay}*`,
+              `┃ 📆 ${pkDate}  •  ⏱️ ${pkTime}`,
+              `┣━━━━━━━━━━━━━━━━━━━━━`,
+              `┃ 🟢 *Status:* Online (${uptimeStr}) • *${modeLabel}*`,
+              `┃ 📶 *Server:* SAYRON-${srvName} • *Prefix:* [ ${p} ]`,
+              `┃ 🌐 *Web:* ${SUFYAN_TOOLS_URL}`,
+              `┣━━━━━━━━━━━━━━━━━━━━━`,
+              `┃ 📚 *1* ya *${p}allmenu* — Full 401+ Commands`,
+              `┃ 👑 *2* ya *${p}owner* — Owner & Servers Hub`,
+              `┃ 🎙️ *${p}tts* • 🔓 *${p}vv* • 🎵 *${p}song* • 🤖 *${p}ai*`,
+              `╰─✦ ⚡ *POWERED BY SUFYAN-X-IK* ⚡ ✦─╯`,
+            ].join('\n');
+            const richShowcasePayload = gifMp4
+              ? {
+                  video: gifMp4,
+                  gifPlayback: true,
+                  ...(gifThumb ? { jpegThumbnail: gifThumb } : {}),
+                  caption: showcaseFallbackCaption,
+                  contextInfo: richMenuContext,
+                  quoted: verifiedQuote,
+                }
+              : bannerImg
+              ? {
+                  image: bannerImg,
+                  caption: showcaseFallbackCaption,
+                  contextInfo: richMenuContext,
+                  quoted: verifiedQuote,
+                }
+              : {
+                  text: showcaseFallbackCaption,
+                  contextInfo: richMenuContext,
+                  quoted: verifiedQuote,
+                };
+            const plainShowcasePayload = gifMp4
+              ? {
+                  video: gifMp4,
+                  gifPlayback: true,
+                  ...(gifThumb ? { jpegThumbnail: gifThumb } : {}),
+                  caption: showcaseFallbackCaption,
+                }
+              : bannerImg
+              ? { image: bannerImg, caption: showcaseFallbackCaption }
+              : { text: showcaseFallbackCaption };
+            this.registerAckFallback(
+              msgId,
+              targetJid,
+              plainShowcasePayload,
+              altMenuJid && altMenuJid !== targetJid ? altMenuJid : undefined
+            );
+            // If WhatsApp server keeps <biz><interactive> on Single Tick (no delivery receipt within 5s),
+            // automatically send the Screenshot-1 Heavy GIF Showcase (which itself auto-falls back if single-ticked!)
+            if (!this.isSelfChatJid(targetJid)) {
+              this.registerDeliveryWatchdog(msgId, targetJid, 5000, async () => {
+                await this.sendReliableMessage(targetJid, richShowcasePayload, 2);
+              });
+            }
+          }
           return true;
         } catch (interactiveErr: any) {
           this.cachedMenuHeaderMedia = null;
@@ -3962,7 +4769,6 @@ class WhatsAppSession {
           if (oldestKey) this.lastMenuShowcaseAt.delete(oldestKey);
         }
 
-        const sCfg = store.getSettings();
         const p = sCfg.prefix || '.';
         const senderDisplay = (msg.pushName || 'Boss').trim().slice(0, 28);
         const nowDate = new Date();
@@ -3975,7 +4781,7 @@ class WhatsAppSession {
         const srvName = getServerDefById(this.serverId).id.toUpperCase();
 
         const showcaseCaption = [
-          `╭─✦ 👑 *SAYRON MD • MENU* 👑 ✦─╮`,
+          `╭─✦ 👑 *${activeBotTitle.toUpperCase()} • MENU* 👑 ✦─╮`,
           `┃ 🌸 Assalam-o-Alaikum, *${senderDisplay}*`,
           `┃ 📆 ${pkDate}  •  ⏱️ ${pkTime}`,
           `┣━━━━━━━━━━━━━━━`,
@@ -3989,6 +4795,16 @@ class WhatsAppSession {
           `┃ 🎙️ *${p}tts* • 🔓 *${p}vv* • 🎵 *${p}song* • 🤖 *${p}ai*`,
           `╰─✦ ⚡ *POWERED BY SUFYAN-X-IK* ⚡ ✦─╯`,
         ].join('\n');
+
+        if (customMenuPicConfigured && bannerImg) {
+          const sentShowcaseImg = await this.sendReliableMessage(remoteJid, {
+            image: bannerImg,
+            caption: showcaseCaption,
+            contextInfo: richMenuContext,
+            quoted: verifiedQuote,
+          });
+          if (sentShowcaseImg) return true;
+        }
 
         if (gifMp4) {
           const sentShowcaseGif = await this.sendReliableMessage(remoteJid, {
@@ -4020,8 +4836,17 @@ class WhatsAppSession {
         return true;
       }
 
-      // 2) Full 401+ Commands List (.allmenu / .menugif / .alive) with Anime GIF + Meta AI Blue Tick + SufyanTools Website Card!
-      const menuText = buildCompactMenuText(isOwner);
+      // 2) Full 401+ Commands List (.allmenu / .menugif / .alive) with per-session bot name & custom pic or Anime GIF!
+      const menuText = buildCompactMenuText(isOwner, this.sessionId);
+      if (customMenuPicConfigured && bannerImg) {
+        const sentImg = await this.sendReliableMessage(remoteJid, {
+          image: bannerImg,
+          caption: menuText,
+          contextInfo: richMenuContext,
+          quoted: verifiedQuote,
+        });
+        if (sentImg) return true;
+      }
       if (gifMp4) {
         const sent = await this.sendReliableMessage(remoteJid, {
           video: gifMp4,
@@ -4051,11 +4876,22 @@ class WhatsAppSession {
       const rawOwner =
         sSettings.ownerNumber !== undefined
           ? sSettings.ownerNumber
-          : (biz.contactNumbers ?? store.getWebsiteConfig().contactPhone ?? '923464267218');
-      const num1Digits =
-        String(rawOwner || '').replace(/[^0-9]/g, '') ||
-        this.pairedOwnerNumber ||
-        '923464267218';
+          : (biz.contactNumbers ?? store.getWebsiteConfig().contactPhone ?? '923136851406');
+      const blockedLegacyOwners = new Set([
+        '923464267218',
+        '03464267218',
+        '3464267218',
+        '923708392045',
+        '03708392045',
+        '3708392045',
+      ]);
+      const parsedOwnerTokens = String(rawOwner || '')
+        .split(/[,;\s|/]+/)
+        .map((t) => t.replace(/[^0-9]/g, ''))
+        .filter((t) => t.length >= 7)
+        .map((t) => (t.length === 11 && t.startsWith('03') ? `92${t.slice(1)}` : t))
+        .filter((t) => !blockedLegacyOwners.has(t));
+      const num1Digits = parsedOwnerTokens[0] || '923136851406';
       const num1Formatted = num1Digits.startsWith('92')
         ? `+${num1Digits.slice(0, 2)} ${num1Digits.slice(2, 5)} ${num1Digits.slice(5)}`
         : `+${num1Digits}`;
@@ -4133,15 +4969,16 @@ class WhatsAppSession {
     // 🔥 STATUS, AUTO-REACT & PRO COMMANDS
     // =========================================================================
     if (cmd === 'autostatus' || cmd === 'statusview') {
-      const s = store.getSettings();
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
           text: `👁️ *AUTO STATUS SEEN:* *${s.autoStatusView ? 'ON 🟢' : 'OFF 🔴'}*\nUsage: *${prefix}autostatus on* / *off*`,
         });
         return true;
       }
+      if (!isOwner) return true;
       const next = argLower === 'off' ? false : true;
-      store.updateSettings({ autoStatusView: next });
+      store.updateBotInstanceConfig(this.sessionId, { autoStatusView: next });
       await this.sendReliableMessage(remoteJid, {
         text: `👁️ *AUTO STATUS SEEN:* *${next ? 'ON 🟢 (Har WhatsApp Status auto seen hoga)' : 'OFF 🔴'}*`,
       });
@@ -4149,15 +4986,16 @@ class WhatsAppSession {
     }
 
     if (cmd === 'statuslike') {
-      const s = store.getSettings();
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `💚 *AUTO STATUS LIKE:* *${s.autoStatusLike ? 'ON 🟢' : 'OFF 🔴'}* (${s.statusLikeEmoji || '💚'})\nUsage: *${prefix}statuslike on* / *off*`,
+          text: `💚 *AUTO STATUS LIKE:* *${s.autoStatusLike ? 'ON 🟢' : 'OFF 🔴'}* (${s.statusLikeEmoji || '💚'})\nUsage: *${prefix}statuslike on* / *off*\nCustom Emoji: *${prefix}statusreact 💚🔥👑*`,
         });
         return true;
       }
+      if (!isOwner) return true;
       const next = argLower === 'off' ? false : true;
-      store.updateSettings({ autoStatusLike: next });
+      store.updateBotInstanceConfig(this.sessionId, { autoStatusLike: next });
       await this.sendReliableMessage(remoteJid, {
         text: `💚 *AUTO STATUS LIKE:* *${next ? `ON 🟢 (${s.statusLikeEmoji || '💚'})` : 'OFF 🔴'}*`,
       });
@@ -4165,36 +5003,144 @@ class WhatsAppSession {
     }
 
     if (cmd === 'statusreact') {
-      const emoji = argText.trim() || '💚';
-      store.updateSettings({ statusLikeEmoji: emoji, autoStatusLike: true });
+      if (!isOwner) return true;
+      const emojis = splitGraphemeEmojis(argText);
+      const saved = emojis.length > 0 ? emojis.slice(0, 8).join(' ') : '💚';
+      store.updateBotInstanceConfig(this.sessionId, { statusLikeEmoji: saved, autoStatusLike: true });
       await this.sendReliableMessage(remoteJid, {
-        text: `✨ *STATUS LIKE EMOJI SET TO:* ${emoji}`,
+        text: `✨ *STATUS LIKE EMOJI SET TO:* ${saved}\n🟢 Auto Status Like is now *ACTIVE*!`,
       });
       return true;
     }
 
     if (cmd === 'autoreact') {
-      const s = store.getSettings();
-      if (!argText) {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
+      const curMode = s.autoReactMode || 'all';
+      const curStyle = s.autoReactStyle || 'vip';
+      const curPool =
+        curStyle === 'custom' && Array.isArray(s.autoReactEmojis) && s.autoReactEmojis.length > 0
+          ? s.autoReactEmojis
+          : AUTO_REACT_PACKS[curStyle] || AUTO_REACT_PACKS.vip;
+
+      if (!argText || argLower === 'status' || argLower === 'help') {
         await this.sendReliableMessage(remoteJid, {
-          text: `🔥 *AUTO MESSAGE REACT:* *${s.autoReact ? 'ON 🟢' : 'OFF 🔴'}*\nUsage: *${prefix}autoreact on* / *off*`,
+          text: [
+            `╭─❒ ${toSmallCaps('pro auto-react engine')} ❒`,
+            `│ ⚡ *Status:* ${s.autoReact ? 'ONLINE 🟢' : 'OFFLINE 🔴'}`,
+            `│ 🎯 *Scope Mode:* ${curMode.toUpperCase()}`,
+            `│ 🎨 *Active Pack:* ${curStyle.toUpperCase()} (${curPool.join(' ')})`,
+            `╰──────────────`,
+            ``,
+            `🔧 *Pro Controls:*`,
+            `• *${prefix}autoreact on* / *off* — Enable or disable`,
+            `• *${prefix}autoreact all* — React in DM + Groups`,
+            `• *${prefix}autoreact dm* — React only in Inbox (DM)`,
+            `• *${prefix}autoreact group* — React only in Groups`,
+            `• *${prefix}autoreact cmd* — React only on commands`,
+            `• *${prefix}autoreact pack vip* / *fire* / *heart* / *gaming* / *islamic* / *savage*`,
+            `• *${prefix}autoreact emoji 🔥⚡👑💀* — Custom emoji list`,
+          ].join('\n'),
         });
         return true;
       }
-      const next = argLower === 'off' ? false : true;
-      store.updateSettings({ autoReact: next });
+
+      if (!isOwner) return true;
+
+      if (argLower === 'on' || argLower === '1') {
+        store.updateBotInstanceConfig(this.sessionId, { autoReact: true });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🔥 *AUTO REACT: ONLINE 🟢*\n• *Scope:* ${curMode.toUpperCase()} • *Pack:* ${curStyle.toUpperCase()} (${curPool.join(' ')})`,
+        });
+        return true;
+      }
+
+      if (argLower === 'off' || argLower === '0') {
+        store.updateBotInstanceConfig(this.sessionId, { autoReact: false });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🛑 *AUTO MESSAGE REACT:* *OFF 🔴*`,
+        });
+        return true;
+      }
+
+      if (['all', 'dm', 'ib', 'group', 'groups', 'gc', 'cmd', 'commands'].includes(argLower)) {
+        const mappedMode: 'all' | 'dm' | 'group' | 'cmd' =
+          argLower === 'ib' || argLower === 'dm'
+            ? 'dm'
+            : argLower === 'group' || argLower === 'groups' || argLower === 'gc'
+            ? 'group'
+            : argLower === 'cmd' || argLower === 'commands'
+            ? 'cmd'
+            : 'all';
+        store.updateBotInstanceConfig(this.sessionId, { autoReact: true, autoReactMode: mappedMode });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🎯 *AUTO REACT MODE:* *${mappedMode.toUpperCase()}* 🟢\nAuto-React is now active for *${mappedMode.toUpperCase()}* chats!`,
+        });
+        return true;
+      }
+
+      const styleArg = argLower.startsWith('pack ') ? argLower.slice(5).trim() : argLower;
+      if (AUTO_REACT_PACKS[styleArg]) {
+        const packEmojis = AUTO_REACT_PACKS[styleArg];
+        store.updateBotInstanceConfig(this.sessionId, {
+          autoReact: true,
+          autoReactStyle: styleArg as any,
+          autoReactEmojis: packEmojis,
+        });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🎨 *AUTO REACT PACK SET TO ${styleArg.toUpperCase()}:* ${packEmojis.join(' ')} 🟢`,
+        });
+        return true;
+      }
+
+      if (argLower.startsWith('emoji ') || argLower.startsWith('set ')) {
+        const rawEmojis = argText.replace(/^(emoji|set)\s+/i, '').trim();
+        const parsed = splitGraphemeEmojis(rawEmojis).slice(0, 12);
+        if (parsed.length === 0) {
+          await this.sendReliableMessage(remoteJid, {
+            text: `❌ Valid emojis dein! Example: *${prefix}autoreact emoji 🔥 ⚡ 👑 💎*`,
+          });
+          return true;
+        }
+        store.updateBotInstanceConfig(this.sessionId, {
+          autoReact: true,
+          autoReactStyle: 'custom',
+          autoReactEmojis: parsed,
+        });
+        await this.sendReliableMessage(remoteJid, {
+          text: `✨ *CUSTOM AUTO REACT EMOJIS SAVED:* ${parsed.join(' ')} 🟢`,
+        });
+        return true;
+      }
+
+      const directEmojis = splitGraphemeEmojis(argText);
+      if (directEmojis.length > 0) {
+        const sliced = directEmojis.slice(0, 12);
+        store.updateBotInstanceConfig(this.sessionId, {
+          autoReact: true,
+          autoReactStyle: 'custom',
+          autoReactEmojis: sliced,
+        });
+        await this.sendReliableMessage(remoteJid, {
+          text: `✨ *CUSTOM AUTO REACT EMOJIS SAVED:* ${sliced.join(' ')} 🟢`,
+        });
+        return true;
+      }
+
       await this.sendReliableMessage(remoteJid, {
-        text: `🔥 *AUTO MESSAGE REACT:* *${next ? 'ON 🟢 (Har message par auto reaction lagega)' : 'OFF 🔴'}*`,
+        text: `❌ Unknown option. Send *${prefix}autoreact* for full controls.`,
       });
       return true;
     }
 
     if (cmd === 'react') {
-      const emoji = argText.trim() || '🔥';
       const { key: targetKey } = this.resolveTargetMsgKey(msg, remoteJid);
       if (targetKey && this.sock) {
+        const nextReaction =
+          argLower === 'remove' || argLower === 'off' || argLower === 'clear'
+            ? ''
+            : splitGraphemeEmojis(argText)[0] || '🔥';
         await this.sendReliableMessage(remoteJid, {
-          react: { text: emoji, key: targetKey },
+          react: { text: nextReaction, key: targetKey },
         });
       }
       return true;
@@ -4203,16 +5149,18 @@ class WhatsAppSession {
     if (cmd === 'areact') {
       const { key: targetKey } = this.resolveTargetMsgKey(msg, remoteJid);
       if (targetKey && this.sock) {
-        const customEmojis = Array.from(argText.trim()).filter((ch) => /\S/.test(ch));
-        const storm =
-          customEmojis.length >= 3
-            ? customEmojis.slice(0, 10)
-            : ['🔥', '❤️', '⚡', '👑', '💎', '🚀', '✨', '💯', '😍', '🎉'];
+        const packArg = AUTO_REACT_PACKS[argLower];
+        const customEmojis = splitGraphemeEmojis(argText);
+        const storm = packArg
+          ? packArg
+          : customEmojis.length >= 2
+          ? customEmojis.slice(0, 12)
+          : ['🔥', '❤️', '⚡', '👑', '💎', '🚀', '✨', '💯', '😍', '🎉'];
         for (const em of storm) {
           await this.sendReliableMessage(remoteJid, {
             react: { text: em, key: targetKey },
           }).catch(() => {});
-          await new Promise((r) => setTimeout(r, 140));
+          await new Promise((r) => setTimeout(r, 130));
         }
       }
       return true;
@@ -4393,7 +5341,7 @@ class WhatsAppSession {
                 if (!argText && ytRes.title) statusCaption = ytRes.title;
               }
             } catch {}
-          } else if (/(tiktok\.com|vm\.tiktok\.com|instagram\.com|facebook\.com|fb\.watch)/i.test(urlMatch)) {
+          } else if (/(tiktok\.com|vm\.tiktok\.com|vt\.tiktok\.com|instagram\.com|facebook\.com|fb\.watch|twitter\.com|x\.com|pinterest\.com|pin\.it|threads\.net|capcut\.com)/i.test(urlMatch)) {
             try {
               const dl = await downloadSocialVideo('auto', urlMatch);
               if (dl && dl.buffer.length > 2000) {
@@ -4895,7 +5843,7 @@ class WhatsAppSession {
 
       if (!targetDigits || targetDigits.length < 10) {
         await this.sendReliableMessage(remoteJid, {
-          text: `⚠️ *Number missing or invalid!*\n\n*Usage:* *${prefix}pair 923001234567*\n(Apna country code ke sath phone number likhein jaise: *${prefix}pair 923464267218*)`,
+          text: `⚠️ *Number missing or invalid!*\n\n*Usage:* *${prefix}pair 923001234567*\n(Apna country code ke sath phone number likhein jaise: *${prefix}pair 923136851406*)`,
           contextInfo: newsletterCtx,
         });
         return true;
@@ -5068,41 +6016,245 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'vv' || cmd === 'rvo' || cmd === 'viewonce') {
-      let media = this.extractMediaSource(msg);
-      if (!media) {
-        await this.sendReliableMessage(remoteJid, {
-          text: `👁️ *View-Once Unlocker*\nKisi bhi View-Once photo, video ya voice note par reply kar ke *${prefix}vv* likhein!`,
-        });
+    if (
+      cmd === 'vv' ||
+      cmd === 'rvo' ||
+      cmd === 'viewonce' ||
+      cmd === 'savevo' ||
+      cmd === 'vvinbox'
+    ) {
+      const sendToOwnerInbox = cmd === 'vvinbox';
+      const sendToPrivateDm = cmd === 'savevo' || sendToOwnerInbox;
+      const ownerNumDigits =
+        this.pairedOwnerNumber ||
+        this.sock?.user?.id?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+        '';
+      const ownerLidDigits =
+        this.pairedOwnerLid ||
+        (this.sock?.user as any)?.lid?.split(':')[0]?.split('@')[0]?.replace(/[^0-9]/g, '') ||
+        (ownerNumDigits ? (globalThis as any).__waPnToLidUser?.get(ownerNumDigits) : '') ||
+        '';
+      const selfOwnerPnJid = ownerNumDigits ? `${ownerNumDigits}@s.whatsapp.net` : '';
+      const selfOwnerLidJid = ownerLidDigits ? `${ownerLidDigits}@lid` : '';
+      if (selfOwnerPnJid && selfOwnerLidJid) {
+        this.chatAltJidMap.set(selfOwnerPnJid, selfOwnerLidJid);
+        this.chatAltJidMap.set(selfOwnerLidJid, selfOwnerPnJid);
+      }
+      const selfOwnerJid = selfOwnerPnJid || selfOwnerLidJid;
+      const vvDeliverJid = sendToOwnerInbox
+        ? this.isSelfChatJid(remoteJid)
+          ? remoteJid
+          : selfOwnerJid || remoteJid
+        : sendToPrivateDm
+        ? !remoteJid.endsWith('@g.us')
+          ? remoteJid
+          : senderJid && !senderJid.endsWith('@g.us')
+          ? senderJid
+          : selfOwnerJid || remoteJid
+        : remoteJid;
+      const vvErrorTargetJid = sendToOwnerInbox ? vvDeliverJid : remoteJid;
+
+      const rawInnerForId = this.unwrapMessage(msg);
+      const rawCtxForId = rawInnerForId?.extendedTextMessage?.contextInfo || (rawInnerForId as any)?.contextInfo;
+      const quotedIdFirst = rawCtxForId?.stanzaId || '';
+      const sourceSenderRaw =
+        rawCtxForId?.participant || (remoteJid.endsWith('@g.us') ? senderJid : remoteJid);
+      const sourceSenderDigits = String(sourceSenderRaw || '')
+        .split(':')[0]
+        .split('@')[0]
+        .replace(/[^0-9]/g, '');
+      const vvCaption =
+        sendToOwnerInbox && vvDeliverJid !== remoteJid
+          ? `🔓 *VIEW-ONCE SAVED TO INBOX* 🥰🥰\n👤 *From:* ${
+              sourceSenderDigits ? `+${sourceSenderDigits}` : senderName
+            }`
+          : `🔓 *UNLOCKED BY SAYRON MD*`;
+
+      const cachedDecryptedFirst = quotedIdFirst ? this.decryptedViewOnceCache.get(quotedIdFirst) : undefined;
+      if (cachedDecryptedFirst) {
+        appendDmTrace('VV_RAM_CACHE_HIT', `jid=${remoteJid} target=${vvDeliverJid} id=${quotedIdFirst}`);
+        if (cachedDecryptedFirst.mediaType === 'image') {
+          await this.sendReliableMessage(vvDeliverJid, {
+            image: cachedDecryptedFirst.buffer,
+            caption: vvCaption,
+          });
+        } else if (cachedDecryptedFirst.mediaType === 'video') {
+          await this.sendReliableMessage(vvDeliverJid, {
+            video: cachedDecryptedFirst.buffer,
+            caption: vvCaption,
+          });
+        } else if (cachedDecryptedFirst.mediaType === 'audio') {
+          const isPtt = Boolean(cachedDecryptedFirst.ptt);
+          await this.sendReliableMessage(vvDeliverJid, {
+            audio: cachedDecryptedFirst.buffer,
+            mimetype: cachedDecryptedFirst.mimeType || (isPtt ? 'audio/ogg; codecs=opus' : 'audio/mp4'),
+            ptt: isPtt,
+          });
+        } else if (cachedDecryptedFirst.mediaType === 'document') {
+          await this.sendReliableMessage(vvDeliverJid, {
+            document: cachedDecryptedFirst.buffer,
+            mimetype: cachedDecryptedFirst.mimeType || 'application/octet-stream',
+            fileName: cachedDecryptedFirst.fileName || 'unlocked_viewonce',
+            caption: vvCaption,
+          });
+        } else if (cachedDecryptedFirst.mediaType === 'sticker') {
+          await this.sendReliableMessage(vvDeliverJid, { sticker: cachedDecryptedFirst.buffer });
+        }
+        if (sendToPrivateDm && !sendToOwnerInbox && vvDeliverJid !== remoteJid) {
+          await this.sendReliableMessage(remoteJid, { text: `✅ View-Once unlocked and sent to your DM!` });
+        }
         return true;
       }
-      if (media.details?.hasMediaKeys === false) {
-        const isSelfSentVo = Boolean(media.details?.quotedFromMe);
-        const hasCached = Boolean(media.details?.hasCachedProto);
-        const quotedId = media.targetMsg?.key?.id || '';
-        const isServerLockedVo = Boolean(quotedId && this.unavailableViewOnceIds.has(quotedId));
+
+      const fireMultiPathPdo = (baseKey: proto.IMessageKey, altRemote?: string) => {
+        const cleanBase: proto.IMessageKey = {
+          remoteJid: baseKey.remoteJid,
+          id: baseKey.id,
+          fromMe: Boolean(baseKey.fromMe),
+          ...(baseKey.participant ? { participant: baseKey.participant } : {}),
+        };
+        const myLidRaw = (this.sock?.authState?.creds?.me as any)?.lid;
+        const myLidTarget = myLidRaw ? jidNormalizedUser(myLidRaw) : undefined;
+        let altParticipant: string | undefined;
+        if (cleanBase.remoteJid?.endsWith('@g.us') && cleanBase.participant) {
+          const pUser = String(cleanBase.participant).split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+          const mappedAlt = pUser
+            ? (globalThis as any).__waLidToPnUser?.get(pUser) || (globalThis as any).__waPnToLidUser?.get(pUser)
+            : undefined;
+          if (mappedAlt && mappedAlt !== pUser) {
+            altParticipant = `${mappedAlt}@${String(cleanBase.participant).endsWith('@lid') ? 's.whatsapp.net' : 'lid'}`;
+          }
+        }
+        void (this.sock as any)?.requestPlaceholderResend?.(cleanBase, true)?.catch?.(() => {});
+        if (myLidTarget) {
+          setTimeout(() => {
+            if (!this.decryptedViewOnceCache.has(String(cleanBase.id || ''))) {
+              void (this.sock as any)?.requestPlaceholderResend?.(cleanBase, true, myLidTarget)?.catch?.(() => {});
+            }
+          }, 600);
+        }
+        if (altParticipant) {
+          setTimeout(() => {
+            if (!this.decryptedViewOnceCache.has(String(cleanBase.id || ''))) {
+              void (this.sock as any)
+                ?.requestPlaceholderResend?.({ ...cleanBase, participant: altParticipant }, true)
+                ?.catch?.(() => {});
+            }
+          }, 1100);
+          if (myLidTarget) {
+            setTimeout(() => {
+              if (!this.decryptedViewOnceCache.has(String(cleanBase.id || ''))) {
+                void (this.sock as any)
+                  ?.requestPlaceholderResend?.({ ...cleanBase, participant: altParticipant }, true, myLidTarget)
+                  ?.catch?.(() => {});
+              }
+            }, 1550);
+          }
+        } else if (altRemote && altRemote !== cleanBase.remoteJid) {
+          setTimeout(() => {
+            if (!this.decryptedViewOnceCache.has(String(cleanBase.id || ''))) {
+              void (this.sock as any)
+                ?.requestPlaceholderResend?.({ remoteJid: altRemote, id: cleanBase.id, fromMe: cleanBase.fromMe }, true)
+                ?.catch?.(() => {});
+            }
+          }, 1100);
+        }
+      };
+
+      let media = this.extractMediaSource(msg);
+      if (!media) {
+        const rawInner = this.unwrapMessage(msg);
+        const rawCtx = rawInner?.extendedTextMessage?.contextInfo || (rawInner as any)?.contextInfo;
+        const emptyQuotedId = rawCtx?.stanzaId || '';
+        const isEmptyVoShell = Boolean(
+          emptyQuotedId &&
+            (this.unavailableViewOnceIds.has(emptyQuotedId) || this.isViewOnceProto(rawCtx?.quotedMessage))
+        );
         if (
-          !isSelfSentVo &&
-          !hasCached &&
-          !isServerLockedVo &&
-          quotedId &&
+          isEmptyVoShell &&
           typeof (this.sock as any)?.requestPlaceholderResend === 'function'
         ) {
           const { key: resolvedVoKey } = this.resolveTargetMsgKey(msg, remoteJid);
+          const primaryPdoRemote = resolvedVoKey.remoteJid || remoteJid;
+          const altPdoRemote =
+            !primaryPdoRemote.endsWith('@g.us')
+              ? this.chatAltJidMap.get(primaryPdoRemote) || this.lidToPnMap.get(primaryPdoRemote)
+              : undefined;
+          appendDmTrace(
+            'VV_PDO_SHELL_TRY',
+            `jid=${primaryPdoRemote} alt=${altPdoRemote || 'none'} quotedId=${emptyQuotedId}`
+          );
+          fireMultiPathPdo(
+            {
+              remoteJid: primaryPdoRemote,
+              id: emptyQuotedId,
+              fromMe: Boolean(resolvedVoKey.fromMe),
+              ...(resolvedVoKey.participant ? { participant: resolvedVoKey.participant } : {}),
+            },
+            altPdoRemote
+          );
+          for (let attempt = 0; attempt < 65; attempt++) {
+            await new Promise((r) => setTimeout(r, 200));
+            const directPdo = (globalThis as any).__waPdoRecoveredCache?.get(emptyQuotedId);
+            if (directPdo) {
+              this.rememberProtoMessage(emptyQuotedId, directPdo);
+              this.rememberViewOnceProto(emptyQuotedId, directPdo);
+              this.unavailableViewOnceIds.delete(emptyQuotedId);
+            }
+            const refreshed = this.extractMediaSource(msg);
+            if (refreshed && refreshed.details?.hasMediaKeys !== false) {
+              media = refreshed;
+              appendDmTrace('VV_PDO_SHELL_RECOVERED', `jid=${remoteJid} quotedId=${emptyQuotedId} ms=${(attempt + 1) * 200}`);
+              break;
+            }
+          }
+        }
+        if (!media) {
+          await this.sendReliableMessage(vvErrorTargetJid, {
+            text: isEmptyVoShell
+              ? `⚠️ WhatsApp ne Linked Web Device ke liye is View-Once ki key block ki hai ("unavailable view_once"), aur aapke phone ne PDO resend nahi bheji.\n\n💡 *Tip:* Website par *Desktop (Mac • QR)* select kar ke QR Code se link karein, ya *${prefix}antivv on* rakhein taake aane wali View-Once turant save ho sake.`
+              : `👁️ *View-Once Unlocker*\nKisi bhi View-Once photo, video ya voice note par reply kar ke *${prefix}vv* likhein (wahin unlock hoga), ya *🥰🥰* bhejein (direct aapke inbox mein save hoga)!`,
+          });
+          return true;
+        }
+      }
+      if (media.details?.hasMediaKeys === false) {
+        const isSelfSentVo = Boolean(media.details?.quotedFromMe);
+        const quotedId = media.targetMsg?.key?.id || '';
+        const { key: resolvedVoKey } = this.resolveTargetMsgKey(msg, remoteJid);
+        const primaryPdoRemote = media.targetMsg.key.remoteJid || remoteJid;
+        const altPdoRemote =
+          !primaryPdoRemote.endsWith('@g.us')
+            ? this.chatAltJidMap.get(primaryPdoRemote) || this.lidToPnMap.get(primaryPdoRemote)
+            : undefined;
+        if (
+          !isSelfSentVo &&
+          quotedId &&
+          typeof (this.sock as any)?.requestPlaceholderResend === 'function'
+        ) {
           const pdoKey: proto.IMessageKey = {
-            remoteJid: media.targetMsg.key.remoteJid || remoteJid,
+            remoteJid: primaryPdoRemote,
             id: quotedId,
             fromMe: Boolean(media.targetMsg.key.fromMe),
             ...(resolvedVoKey.participant ? { participant: resolvedVoKey.participant } : {}),
           };
-          appendDmTrace('VV_PDO_TRY', `jid=${remoteJid} quotedId=${pdoKey.id}`);
-          void (this.sock as any).requestPlaceholderResend(pdoKey).catch(() => {});
-          for (let attempt = 0; attempt < 19; attempt++) {
-            await new Promise((r) => setTimeout(r, 400));
+          appendDmTrace(
+            'VV_PDO_TRY',
+            `jid=${primaryPdoRemote} alt=${altPdoRemote || 'none'} quotedId=${pdoKey.id}`
+          );
+          fireMultiPathPdo(pdoKey, altPdoRemote);
+          for (let attempt = 0; attempt < 65; attempt++) {
+            await new Promise((r) => setTimeout(r, 200));
+            const directPdo = (globalThis as any).__waPdoRecoveredCache?.get(quotedId);
+            if (directPdo) {
+              this.rememberProtoMessage(quotedId, directPdo);
+              this.rememberViewOnceProto(quotedId, directPdo);
+              this.unavailableViewOnceIds.delete(quotedId);
+            }
             const refreshed = this.extractMediaSource(msg);
             if (refreshed && refreshed.details?.hasMediaKeys !== false) {
               media = refreshed;
-              appendDmTrace('VV_PDO_RECOVERED', `jid=${remoteJid} quotedId=${pdoKey.id} ms=${(attempt + 1) * 400}`);
+              appendDmTrace('VV_PDO_RECOVERED', `jid=${remoteJid} quotedId=${pdoKey.id} ms=${(attempt + 1) * 200}`);
               break;
             }
           }
@@ -5117,24 +6269,65 @@ class WhatsAppSession {
           'VV_ERR',
           `jid=${remoteJid} reason=missing_media_keys type=${media.mediaType} quotedId=${quotedId} quotedFromMe=${isSelfSentVo} cached=${hasCached} serverLocked=${isServerLockedVo}`
         );
-        await this.sendReliableMessage(remoteJid, {
+        await this.sendReliableMessage(vvErrorTargetJid, {
           text: isSelfSentVo
-            ? `⚠️ Yeh View-Once aapne *khud apne mobile* se bheja hai ("You"). WhatsApp privacy ki wajah se aapke apne bheje hue View-Once ki key linked bot ko nahi milti — kisi *doosre user* ke bheje hue View-Once par reply mein *${prefix}vv* likhein!`
+            ? `⚠️ Yeh View-Once aapne *khud apne mobile* se bheja hai ("You"). WhatsApp privacy ki wajah se aapke apne bheje hue View-Once ki key linked bot ko nahi milti — kisi *doosre user* ke bheje hue View-Once par reply mein *${prefix}vv* ya *🥰🥰* likhein!`
             : isServerLockedVo
-            ? `⚠️ WhatsApp server ne is View-Once media ka payload linked device (bot) ko bheja hi nahi ("unavailable view_once"). WhatsApp ki nayi privacy policy ki wajah se naye mobile View-Once sirf aapke primary phone par open hote hain — linked web bots ko decryption keys nahi milti. (Haan, agar koi purana client ya *${prefix}tovo* se bheje toh *${prefix}vv* foran unlock karega!)`
+            ? `⚠️ WhatsApp ne Linked Web Device ke liye is View-Once ki key block ki hai ("unavailable view_once"), aur phone se PDO recovery nahi aayi.\n\n💡 Website par *Desktop (Mac • QR)* se QR scan karke link karein ya *${prefix}vv2* try karein.`
             : hasCached
             ? `⚠️ Sender/WhatsApp ne linked-device privacy ki wajah se is View-Once ki decryption key share nahi ki (sirf locked preview aaya tha).`
-            : `⚠️ View-Once media ki decryption key receive nahi hui (WhatsApp ne linked device ke liye payload block kiya hai ya message bot link hone se pehle ka hai).`,
+            : `⚠️ View-Once media ki decryption key receive nahi hui (shayad yeh View-Once bot link hone se pehle aaya tha ya WhatsApp ne linked device ke liye payload block kiya hai).`,
         });
         return true;
       }
       try {
-        const buffer = (await downloadMediaMessage(
-          media.targetMsg as any,
-          'buffer',
-          {},
-          { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
-        )) as Buffer;
+        const activeId = media.targetMsg?.key?.id || quotedIdFirst || '';
+        let buffer: Buffer;
+        const ramHit = activeId ? this.decryptedViewOnceCache.get(activeId) : undefined;
+        if (ramHit) {
+          buffer = ramHit.buffer;
+        } else {
+          try {
+            buffer = (await downloadMediaMessage(
+              media.targetMsg as any,
+              'buffer',
+              {},
+              { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
+            )) as Buffer;
+          } catch {
+            const leaf = this.getInnerMediaLeaf(this.unwrapProtoContent(media.targetMsg.message));
+            if (leaf?.directPath) {
+              const rebuiltUrl = `https://mmg.whatsapp.net${
+                leaf.directPath.startsWith('/') ? leaf.directPath : `/${leaf.directPath}`
+              }`;
+              const altMsg = {
+                ...media.targetMsg,
+                message: {
+                  ...(media.targetMsg.message || {}),
+                  [`${media.mediaType}Message`]: { ...leaf, url: rebuiltUrl },
+                },
+              };
+              buffer = (await downloadMediaMessage(
+                altMsg as any,
+                'buffer',
+                {},
+                { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
+              )) as Buffer;
+            } else {
+              throw new Error('View-Once download failed');
+            }
+          }
+          if (activeId && buffer && buffer.length > 0) {
+            this.decryptedViewOnceCache.set(activeId, {
+              buffer,
+              mediaType: media.mediaType,
+              mimeType: media.mimeType,
+              ptt: Boolean(media.details?.ptt),
+              fileName: media.details?.fileName,
+              ts: Date.now(),
+            });
+          }
+        }
 
         if (!buffer || buffer.length === 0) {
           throw new Error('Downloaded buffer is empty');
@@ -5142,44 +6335,47 @@ class WhatsAppSession {
 
         appendDmTrace(
           'VV_OK',
-          `jid=${remoteJid} type=${media.mediaType} bytes=${buffer.length} quotedId=${media.targetMsg?.key?.id || ''}`
+          `jid=${remoteJid} target=${vvDeliverJid} type=${media.mediaType} bytes=${buffer.length} quotedId=${activeId}`
         );
 
         if (media.mediaType === 'image') {
-          await this.sendReliableMessage(remoteJid, {
+          await this.sendReliableMessage(vvDeliverJid, {
             image: buffer,
-            caption: `🔓 *UNLOCKED BY SAYRON MD*`,
+            caption: vvCaption,
           });
         } else if (media.mediaType === 'video') {
-          await this.sendReliableMessage(remoteJid, {
+          await this.sendReliableMessage(vvDeliverJid, {
             video: buffer,
-            caption: `🔓 *UNLOCKED BY SAYRON MD*`,
+            caption: vvCaption,
           });
         } else if (media.mediaType === 'audio') {
           const isPtt = Boolean(media.details?.ptt);
-          await this.sendReliableMessage(remoteJid, {
+          await this.sendReliableMessage(vvDeliverJid, {
             audio: buffer,
             mimetype: media.mimeType || (isPtt ? 'audio/ogg; codecs=opus' : 'audio/mp4'),
             ptt: isPtt,
           });
         } else if (media.mediaType === 'document') {
-          await this.sendReliableMessage(remoteJid, {
+          await this.sendReliableMessage(vvDeliverJid, {
             document: buffer,
             mimetype: media.mimeType || 'application/octet-stream',
             fileName: media.details?.fileName || 'unlocked_viewonce',
-            caption: `🔓 *UNLOCKED BY SAYRON MD*`,
+            caption: vvCaption,
           });
         } else if (media.mediaType === 'sticker') {
-          await this.sendReliableMessage(remoteJid, {
+          await this.sendReliableMessage(vvDeliverJid, {
             sticker: buffer,
           });
+        }
+        if (sendToPrivateDm && !sendToOwnerInbox && vvDeliverJid !== remoteJid) {
+          await this.sendReliableMessage(remoteJid, { text: `✅ View-Once unlocked and sent to your DM!` });
         }
       } catch (vvErr: any) {
         const errMsg = String(vvErr?.message || vvErr);
         appendDmTrace('VV_ERR', `jid=${remoteJid} type=${media.mediaType} err=${errMsg}`);
         console.error('[SAYRON MD] .vv unlock error:', errMsg);
-        await this.sendReliableMessage(remoteJid, {
-          text: `⚠️ View-Once media unlock nahi ho saka. Kisi doosre user ke naye View-Once par reply mein *${prefix}vv* likhein.`,
+        await this.sendReliableMessage(vvErrorTargetJid, {
+          text: `⚠️ View-Once media unlock nahi ho saka. Kisi doosre user ke naye View-Once par reply mein *${prefix}vv* (same chat) ya *🥰🥰* (direct inbox) likhein.`,
         });
       }
       return true;
@@ -5220,6 +6416,11 @@ class WhatsAppSession {
 
         const fileSizeMb = (buffer.length / (1024 * 1024)).toFixed(2);
         const localUrl = `/assets/uploads/${fileId}`;
+        const publicBase = (
+          process.env.PUBLIC_URL ||
+          (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : '') ||
+          'https://ais-pre-q5z4552rsdog2sshbuai5h-823035898498.asia-east1.run.app'
+        ).replace(/\/+$/, '');
 
         await this.sendReliableMessage(remoteJid, {
           text: [
@@ -5230,7 +6431,7 @@ class WhatsAppSession {
             `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
             ``,
             `🌐 *Direct Link:*`,
-            `https://ais-pre-q5z4552rsdog2sshbuai5h-823035898498.asia-east1.run.app${localUrl}`,
+            `${publicBase}${localUrl}`,
             ``,
             `👑 *SAYRON MD*`,
           ].join('\n'),
@@ -5331,7 +6532,7 @@ class WhatsAppSession {
         dua: `Share a powerful Masnoon Dua in Arabic with Urdu & Roman Urdu translation${argText ? ` for ${argText}` : ''}.`,
         namaz: `Provide Namaz guide and timings for ${argText || 'Pakistan'}.`,
       };
-      const out = await runDedicatedAiTool('ask', islamicPromptMap[cmd] || islamicPromptMap.ayah);
+      const out = await runDedicatedAiTool('ask', islamicPromptMap[cmd] || islamicPromptMap.ayah, undefined, this.sessionId);
       const islamicFallbacks: Record<string, string> = {
         quran:
           '📖 *بِسْمِ اللّٰهِ الرَّحْمٰنِ الرَّحِيمِ*\n*فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا*\n\n✨ *Tarjuma:* Beshak har mushkil ke sath aasani hai.\n_(Surah Ash-Sharh 94:5-6)_',
@@ -5469,52 +6670,53 @@ class WhatsAppSession {
     // =========================================================================
     if (cmd === 'aion') {
       if (!isOwner) return true;
-      store.setAiMode(true, 'WhatsApp (.aion)');
+      store.updateBotInstanceConfig(this.sessionId, { aiEnabled: true });
       await this.sendReliableMessage(remoteJid, {
-        text: `🟢 *X-IK AI: ONLINE!* 🤖\nAb bot sab incoming normal chat messages ka smart AI reply dega.\n\n⚡ Off karne ke liye: *.ai off* ya *.aioff* likhein!`,
+        text: `🟢 *X-IK AI: ONLINE!* 🤖\nAb is bot ke incoming normal chat messages par smart AI reply chalega.\n\n⚡ Off karne ke liye: *.ai off* ya *.aioff* likhein!`,
       });
       return true;
     }
 
     if (cmd === 'aioff') {
       if (!isOwner) return true;
-      store.setAiMode(false, 'WhatsApp (.aioff)');
+      store.updateBotInstanceConfig(this.sessionId, { aiEnabled: false });
       await this.sendReliableMessage(remoteJid, {
-        text: `🟡 *X-IK AI: STANDBY (OFF)* 🛑\nBot ab normal messages ka AI reply nahi karega. Sirf commands (.menu, .ping, .song, .video, etc.) chalengi.\n\n⚡ On karne ke liye: *.ai on* ya *.aion* likhein!`,
+        text: `🟡 *X-IK AI: STANDBY (OFF)* 🛑\nAb yeh bot normal messages ka AI reply nahi karega. Sirf commands (.menu, .ping, .song, .video, etc.) chalengi.\n\n⚡ On karne ke liye: *.ai on* ya *.aion* likhein!`,
       });
       return true;
     }
 
     if (cmd === 'ai') {
-      if (!argLower || argLower === 'status') {
-        const s = store.getSettings();
-        const curMode = store.getAiMode();
+      const quoted = this.extractQuotedText(msg);
+      if ((!argLower && !quoted) || argLower === 'status') {
+        const s = store.getEffectiveSettingsForSession(this.sessionId);
+        const curMode = s.aiEnabled;
         await this.sendReliableMessage(remoteJid, {
           text: [
-            `🤖 *X-IK AI STATUS*`,
+            `🤖 *${s.botName || 'X-IK'} AI STATUS*`,
             `• State: *${curMode ? 'ONLINE 🟢 (Auto-Reply Active)' : 'STANDBY 🟡 (Commands Only)'}*`,
             `• Personality: *${s.personality.toUpperCase()}*`,
             `• Language: *${s.language}*`,
             ``,
             `💡 *Control:*`,
-            `• *.ai on* — AI Auto-Reply ON karein`,
-            `• *.ai off* — AI Auto-Reply OFF karein`,
+            `• *${prefix}ai on* — AI Auto-Reply ON karein`,
+            `• *${prefix}ai off* — AI Auto-Reply OFF karein`,
+            `• *${prefix}ai <question>* — Direct Gemini AI se poochein`,
           ].join('\n'),
         });
         return true;
       }
-      if (!isOwner) return true;
-      if (argLower === 'on' || argLower === 'mode on' || argLower === '1') {
-        store.setAiMode(true, 'WhatsApp (.ai on)');
+      if (isOwner && (argLower === 'on' || argLower === 'mode on' || argLower === '1')) {
+        store.updateBotInstanceConfig(this.sessionId, { aiEnabled: true });
         await this.sendReliableMessage(remoteJid, {
-          text: `🟢 *X-IK AI: ONLINE!* 🤖\nAb bot incoming normal chat messages ka smart AI reply dega.\n\n⚡ Off karne ke liye: *.ai off* likhein!`,
+          text: `🟢 *X-IK AI: ONLINE!* 🤖\nAb is bot par AI reply active hai.\n\n⚡ Off karne ke liye: *.ai off* likhein!`,
         });
         return true;
       }
-      if (argLower === 'off' || argLower === 'of' || argLower === 'mode off' || argLower === '0') {
-        store.setAiMode(false, 'WhatsApp (.ai off)');
+      if (isOwner && (argLower === 'off' || argLower === 'of' || argLower === 'mode off' || argLower === '0')) {
+        store.updateBotInstanceConfig(this.sessionId, { aiEnabled: false });
         await this.sendReliableMessage(remoteJid, {
-          text: `🟡 *X-IK AI: STANDBY (OFF)* 🛑\nBot ab normal messages ka AI reply nahi karega. Sirf commands (.menu, .ping, .song, .video, etc.) par kaam karega.\n\n⚡ On karne ke liye: *.ai on* likhein!`,
+          text: `🟡 *X-IK AI: STANDBY (OFF)* 🛑\nAb yeh bot normal messages par AI reply nahi karega.\n\n⚡ On karne ke liye: *.ai on* likhein!`,
         });
         return true;
       }
@@ -5525,7 +6727,8 @@ class WhatsAppSession {
         });
         return true;
       }
-      const out = await runDedicatedAiTool('ask', argText);
+      const combinedAiInput = [argText, quoted].filter(Boolean).join('\n\n').trim();
+      const out = await runDedicatedAiTool('ask', combinedAiInput, undefined, this.sessionId);
       await this.sendReliableMessage(remoteJid, { text: out });
       return true;
     }
@@ -5577,7 +6780,7 @@ class WhatsAppSession {
         // fall back to AI translator
       }
 
-      const res = await runDedicatedAiTool('translate', `Translate into ${targetLang}: ${textToTranslate}`);
+      const res = await runDedicatedAiTool('translate', `Translate into ${targetLang}: ${textToTranslate}`, targetLang, this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: `🌐 *TRANSLATE (${targetLang.toUpperCase()})*\n\n${res}`,
       });
@@ -5610,7 +6813,7 @@ class WhatsAppSession {
         });
         return true;
       }
-      const res = await runDedicatedAiTool(aiToolsMap[cmd], input);
+      const res = await runDedicatedAiTool(aiToolsMap[cmd], input, undefined, this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: `🤖 *X-IK AI • ${cmd.toUpperCase()}*\n\n${res}`,
       });
@@ -5622,12 +6825,12 @@ class WhatsAppSession {
     // =========================================================================
     if (cmd === 'jarvis') {
       if (argLower === 'on' && isOwner) {
-        store.setAiMode(true, 'Jarvis ON');
+        store.updateBotInstanceConfig(this.sessionId, { aiEnabled: true });
         await this.sendReliableMessage(remoteJid, { text: `⚡ *JARVIS: ONLINE 🟢*` });
         return true;
       }
       if (argLower === 'off' && isOwner) {
-        store.setAiMode(false, 'Jarvis OFF');
+        store.updateBotInstanceConfig(this.sessionId, { aiEnabled: false });
         await this.sendReliableMessage(remoteJid, { text: `⚡ *JARVIS: OFFLINE 🔴*` });
         return true;
       }
@@ -5638,7 +6841,7 @@ class WhatsAppSession {
         });
         return true;
       }
-      const routed = await executeJarvisSmartRouter(argText, quoted, remoteJid);
+      const routed = await executeJarvisSmartRouter(argText, quoted, remoteJid, this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: `🤖 *JARVIS [${routed.toolUsed}]*\n\n${routed.output}`,
       });
@@ -5648,7 +6851,7 @@ class WhatsAppSession {
     if (cmd === 'auto') {
       if (!isOwner) return true;
       const next = argLower === 'off' ? false : true;
-      store.setAiMode(next, 'WhatsApp (.auto)');
+      store.updateBotInstanceConfig(this.sessionId, { aiEnabled: next });
       await this.sendReliableMessage(remoteJid, {
         text: `⚡ *Auto Smart Reply:* *${next ? 'ON 🟢' : 'OFF 🔴'}*`,
       });
@@ -5665,7 +6868,7 @@ class WhatsAppSession {
         return true;
       }
       store.addTodo(remoteJid, input);
-      const plan = await runDedicatedAiTool('task', input);
+      const plan = await runDedicatedAiTool('task', input, undefined, this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: `📋 *X-IK TASK ENGINE*\n\n${plan}`,
       });
@@ -5728,7 +6931,7 @@ class WhatsAppSession {
           `Write a vivid 2-line visual description of: "${argText}"`,
           'You are X-IK Visual Studio by SUFYAN-X-IK.'
         )) || argText;
-      const menuImg = await resolveMenuImageBuffer();
+      const menuImg = await resolveMenuImageBuffer(this.sessionId);
       if (menuImg) {
         await this.sendReliableMessage(remoteJid, {
           image: menuImg,
@@ -5747,7 +6950,9 @@ class WhatsAppSession {
       if (!media && cmd === 'enhance' && argText) {
         const enhancedText = await runDedicatedAiTool(
           'rewrite',
-          `Enhance, upscale, and enrich the following text/prompt to maximum quality:\n${argText}`
+          `Enhance, upscale, and enrich the following text/prompt to maximum quality:\n${argText}`,
+          undefined,
+          this.sessionId
         );
         await this.sendReliableMessage(remoteJid, {
           text: `✨ *X-IK ENHANCE*\n\n${enhancedText}`,
@@ -5808,7 +7013,9 @@ class WhatsAppSession {
       }
       const res = await runDedicatedAiTool(
         'ask',
-        `Provide an accurate, well-structured search summary with key facts for: ${argText}`
+        `Provide an accurate, well-structured search summary with key facts for: ${argText}`,
+        undefined,
+        this.sessionId
       );
       await this.sendReliableMessage(remoteJid, {
         text: `🔍 *X-IK SEARCH*\n\n${res}`,
@@ -6048,7 +7255,7 @@ class WhatsAppSession {
         await this.sendReliableMessage(remoteJid, { text: `🔄 *${fast}*` });
         return true;
       }
-      const aiConv = await runDedicatedAiTool('ask', `Convert accurately: ${argText}`);
+      const aiConv = await runDedicatedAiTool('ask', `Convert accurately: ${argText}`, undefined, this.sessionId);
       await this.sendReliableMessage(remoteJid, { text: `🔄 ${aiConv}` });
       return true;
     }
@@ -6116,8 +7323,9 @@ class WhatsAppSession {
 
     if (cmd === 'dns' || cmd === 'device') {
       if (cmd === 'device') {
+        const activeBrowser = resolveBrowserProfile(this.browserId);
         await this.sendReliableMessage(remoteJid, {
-          text: `📱 *DEVICE ENGINE*\n• *Bot:* SAYRON MD v4.5\n• *Node:* ${process.version}\n• *Arch:* ${process.arch} (${process.platform})\n• *FFmpeg:* Active 🟢`,
+          text: `📱 *DEVICE ENGINE*\n• *Bot:* SAYRON MD v5.2 PRO\n• *Linked Browser:* ${activeBrowser.label}\n• *Node:* ${process.version}\n• *Arch:* ${process.arch} (${process.platform})\n• *FFmpeg:* Active 🟢`,
         });
         return true;
       }
@@ -6159,7 +7367,7 @@ class WhatsAppSession {
 
       if (!searchQuery) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🎵 Usage: *${prefix}${cmd} <song or music name>*\nExample: *${prefix}${cmd} No Snitching*`,
+          text: `🎵 Usage: *${prefix}${cmd} <song or music name>*\nExample: *${prefix}${cmd} Pasoori*`,
         });
         return true;
       }
@@ -6171,39 +7379,87 @@ class WhatsAppSession {
       }
 
       try {
-        const media = await downloadYouTubeMedia(searchQuery, 'audio');
+        let previewCardSent = false;
+        const sendPlayerCard = async (info: {
+          title: string;
+          artist: string;
+          duration: string;
+          coverBuffer?: Buffer;
+          statusLabel: string;
+        }) => {
+          if (previewCardSent) return;
+          previewCardSent = true;
+          const cardThumb =
+            info.coverBuffer ||
+            (await buildSongFallbackCover(info.title, info.artist).catch(() => undefined));
+          const cardCaption = [
+            `╭───〔 🎵 *SAYRON MD PLAYER* 〕───╮`,
+            `│ 📌 *Title:* ${info.title}`,
+            `│ 👤 *Channel:* ${info.artist}`,
+            `│ ⏱️ *Duration:* ${info.duration}`,
+            `│ ⚡ *Status:* ${info.statusLabel}`,
+            `╰───────────────────────────╯`,
+          ].join('\n');
+          if (cardThumb) {
+            await this.sendReliableMessage(remoteJid, {
+              image: cardThumb,
+              caption: cardCaption,
+              quoted: msg,
+            });
+          } else {
+            await this.sendReliableMessage(remoteJid, {
+              text: cardCaption,
+              quoted: msg,
+            });
+          }
+        };
+
+        const media = await downloadYouTubeMedia(searchQuery, 'audio', async (preview) => {
+          await sendPlayerCard({
+            title: preview.title,
+            artist: preview.artist,
+            duration: preview.duration,
+            coverBuffer: preview.coverBuffer,
+            statusLabel: 'Downloading Audio...',
+          });
+        });
+
         if (!media) {
           await this.sendReliableMessage(remoteJid, {
-            text: `❌ "${searchQuery}" ka real song nahi mila. Koi doosra title try karein.`,
+            text: `❌ "${searchQuery}" ka exact song nahi mila. Song + singer ka naam likh kar try karein.`,
+            quoted: msg,
           });
           return true;
         }
 
-        const safeFileName = `${media.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'song'}.mp3`;
+        if (!previewCardSent) {
+          await sendPlayerCard({
+            title: media.title,
+            artist: media.artist,
+            duration: media.duration,
+            coverBuffer: media.coverBuffer,
+            statusLabel: 'Sending Audio...',
+          });
+        }
+
+        const isMp4Audio = media.mimeType === 'audio/mp4';
+        const safeFileName = `${media.title.replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'song'}.${isMp4Audio ? 'm4a' : 'mp3'}`;
 
         const sentAudio = await this.sendReliableMessage(remoteJid, {
           audio: media.buffer,
-          mimetype: 'audio/mpeg',
+          mimetype: media.mimeType || 'audio/mp4',
           ptt: false,
           fileName: safeFileName,
-          contextInfo: {
-            externalAdReply: {
-              title: `🎵 ${media.title}`,
-              body: `⏱️ ${media.duration} • 💾 ${media.fileSizeMb} MB • ${media.artist}`,
-              mediaType: 2,
-              thumbnail: media.coverBuffer,
-              sourceUrl: media.ytUrl,
-              renderLargerThumbnail: true,
-            },
-          },
+          quoted: msg,
         });
 
         if (!sentAudio) {
           await this.sendReliableMessage(remoteJid, {
             document: media.buffer,
-            mimetype: 'audio/mpeg',
+            mimetype: media.mimeType || 'audio/mp4',
             fileName: safeFileName,
-            caption: `🎵 *${media.title}*\n⏱️ *Duration:* ${media.duration} • 💾 *Size:* ${media.fileSizeMb} MB\n👑 *SAYRON MD*`,
+            caption: `🎵 *${media.title}*\n👤 *Artist:* ${media.artist}\n⏱️ *Duration:* ${media.duration} • 💾 *Size:* ${media.fileSizeMb} MB\n👑 *SAYRON MD*`,
+            quoted: msg,
           });
         }
       } catch (err: any) {
@@ -6216,9 +7472,10 @@ class WhatsAppSession {
     }
 
     if (cmd === 'video' || cmd === 'ytv' || cmd === 'mp4') {
-      if (!argText) {
+      const urlInVideoCmd = extractPrimaryVideoUrl(argText || this.extractQuotedText(msg));
+      if (!argText && !urlInVideoCmd) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🎬 Usage: *${prefix}${cmd} <video or song title>*\nExample: *${prefix}video No Snitching*`,
+          text: `🎬 Usage: *${prefix}${cmd} <video title or URL>*\nExample: *${prefix}video https://www.tiktok.com/...*`,
         });
         return true;
       }
@@ -6230,10 +7487,43 @@ class WhatsAppSession {
       }
 
       try {
-        const media = await downloadYouTubeMedia(argText, 'video');
+        if (urlInVideoCmd && !/(youtube\.com|youtu\.be)/i.test(urlInVideoCmd)) {
+          const socialMedia = await downloadSocialVideo('auto', urlInVideoCmd);
+          if (!socialMedia) {
+            const isTikTokShort = /(vm|vt)\.tiktok\.com/i.test(urlInVideoCmd);
+            await this.sendReliableMessage(remoteJid, {
+              text: isTikTokShort
+                ? `⚠️ Ye TikTok Lite short link region-locked/expired hai. Full video link (tiktok.com/@user/video/...) paste karein.`
+                : `⚠️ Is URL se video download nahi ho saki. Link check karke dobara try karein.`,
+            });
+            return true;
+          }
+
+          const cap = `╭─❒ ${toSmallCaps(`${socialMedia.platform} downloader`)} ❒\n│ 🎬 *Title:* ${(socialMedia.title || 'Video').slice(0, 60)}\n│ 👑 *By:* SAYRON MD\n╰──────────────`;
+          if (socialMedia.mediaType === 'image') {
+            await this.sendReliableMessage(remoteJid, { image: socialMedia.buffer, caption: cap });
+          } else {
+            const sentVid = await this.sendReliableMessage(remoteJid, {
+              video: socialMedia.buffer,
+              mimetype: 'video/mp4',
+              caption: cap,
+            });
+            if (!sentVid) {
+              await this.sendReliableMessage(remoteJid, {
+                document: socialMedia.buffer,
+                mimetype: 'video/mp4',
+                fileName: `${(socialMedia.title || 'video').replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'video'}.mp4`,
+                caption: cap,
+              });
+            }
+          }
+          return true;
+        }
+
+        const media = await downloadYouTubeMedia(urlInVideoCmd || argText, 'video');
         if (!media) {
           await this.sendReliableMessage(remoteJid, {
-            text: `❌ "${argText}" ki video nahi mili. Koi doosra title try karein.`,
+            text: `❌ "${argText}" ki video nahi mili. Koi doosra title ya link try karein.`,
           });
           return true;
         }
@@ -6369,7 +7659,7 @@ class WhatsAppSession {
           }
         }
         if (!sourceImgBuf) {
-          sourceImgBuf = await resolveMenuImageBuffer();
+          sourceImgBuf = await resolveMenuImageBuffer(this.sessionId);
         }
         if (!sourceImgBuf) {
           await this.sendReliableMessage(remoteJid, {
@@ -6473,7 +7763,7 @@ class WhatsAppSession {
 
         if (media.mediaType === 'audio') {
           fs.writeFileSync(tmpIn, buffer);
-          const bannerBuf = await resolveMenuImageBuffer();
+          const bannerBuf = await resolveMenuImageBuffer(this.sessionId);
           if (bannerBuf) {
             fs.writeFileSync(tmpImg, bannerBuf);
             await execFileAsync('ffmpeg', [
@@ -6528,7 +7818,9 @@ class WhatsAppSession {
       }
       const lyricsOut = await runDedicatedAiTool(
         'ask',
-        `Provide the lyrics and song details for: "${argText}"`
+        `Provide the lyrics and song details for: "${argText}"`,
+        undefined,
+        this.sessionId
       );
       await this.sendReliableMessage(remoteJid, {
         text: `🎶 *LYRICS • ${argText.toUpperCase()}*\n\n${lyricsOut}`,
@@ -6915,37 +8207,72 @@ class WhatsAppSession {
       cmd === 'tiktok' ||
       cmd === 'instagram' ||
       cmd === 'facebook' ||
+      cmd === 'twitter' ||
+      cmd === 'pinterest' ||
+      cmd === 'threads' ||
+      cmd === 'capcut' ||
+      cmd === 'dailymotion' ||
       (cmd === 'download' && /https?:\/\//i.test(argText))
     ) {
-      const targetUrl = (argText.match(/https?:\/\/[^\s]+/i) || [this.extractQuotedText(msg).match(/https?:\/\/[^\s]+/i)?.[0]])[0];
+      const targetUrl =
+        extractPrimaryVideoUrl(argText) || extractPrimaryVideoUrl(this.extractQuotedText(msg));
       if (!targetUrl) {
         await this.sendReliableMessage(remoteJid, {
-          text: `📥 Usage: *${prefix}${cmd} <url>*`,
+          text: `📥 Usage: *${prefix}${cmd} <url>*\nExample: *tiktok https://www.tiktok.com/...*`,
         });
         return true;
       }
       if (this.sock) {
         await this.sendReliableMessage(remoteJid, { react: { text: '⏬', key: msg.key } });
       }
-      const platform: 'tiktok' | 'instagram' | 'facebook' | 'auto' =
-        cmd === 'tiktok' || cmd === 'instagram' || cmd === 'facebook' ? cmd : 'auto';
+      const platform:
+        | 'tiktok'
+        | 'instagram'
+        | 'facebook'
+        | 'twitter'
+        | 'pinterest'
+        | 'threads'
+        | 'capcut'
+        | 'dailymotion'
+        | 'auto' =
+        cmd === 'tiktok' ||
+        cmd === 'instagram' ||
+        cmd === 'facebook' ||
+        cmd === 'twitter' ||
+        cmd === 'pinterest' ||
+        cmd === 'threads' ||
+        cmd === 'capcut' ||
+        cmd === 'dailymotion'
+          ? cmd
+          : 'auto';
       const dl = await downloadSocialVideo(platform, targetUrl);
       if (dl) {
         const cap = `╭─❒ ${toSmallCaps(`${dl.platform} downloader`)} ❒\n│ 🎬 *Title:* ${(dl.title || 'Media').slice(0, 60)}\n│ 👑 *By:* SAYRON MD\n╰──────────────`;
         if (dl.mediaType === 'image') {
           await this.sendReliableMessage(remoteJid, { image: dl.buffer, caption: cap });
         } else {
-          await this.sendReliableMessage(remoteJid, {
+          const sentVid = await this.sendReliableMessage(remoteJid, {
             video: dl.buffer,
             mimetype: 'video/mp4',
             caption: cap,
           });
+          if (!sentVid) {
+            await this.sendReliableMessage(remoteJid, {
+              document: dl.buffer,
+              mimetype: 'video/mp4',
+              fileName: `${(dl.title || 'media').replace(/[^a-zA-Z0-9 _-]/g, '').trim() || 'media'}.mp4`,
+              caption: cap,
+            });
+          }
         }
         return true;
       }
       if (cmd !== 'download') {
+        const isTikTokShort = /(vm|vt)\.tiktok\.com/i.test(targetUrl);
         await this.sendReliableMessage(remoteJid, {
-          text: `⚠️ Could not download media from this URL. Check link & try again.`,
+          text: isTikTokShort
+            ? `⚠️ TikTok Lite short link expired/restricted hai. Video open karke full link (tiktok.com/@user/video/...) copy karke bhejein.`
+            : `⚠️ Could not download media from this URL. Check link & try again.`,
         });
         return true;
       }
@@ -7116,15 +8443,59 @@ class WhatsAppSession {
         await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
         return true;
       }
+      if (cmd === 'group' && (argLower === 'open' || argLower === 'unlock' || argLower === 'close' || argLower === 'lock')) {
+        const isLock = argLower === 'close' || argLower === 'lock';
+        try {
+          await this.sock?.groupSettingUpdate(remoteJid, isLock ? 'announcement' : 'not_announcement');
+          await this.sendReliableMessage(remoteJid, {
+            text: isLock ? `🔒 *GROUP CLOSED (Admins Only)*` : `🔓 *GROUP OPENED (Everyone Can Chat)*`,
+          });
+        } catch {
+          await this.sendReliableMessage(remoteJid, { text: `❌ Bot must be Group Admin.` });
+        }
+        return true;
+      }
       try {
         const meta = await this.sock?.groupMetadata(remoteJid);
         const cfg = store.getGroupConfig(remoteJid);
         const adminsCount =
           meta?.participants.filter((p) => p.admin === 'admin' || p.admin === 'superadmin')
             .length || 0;
-        await this.sendReliableMessage(remoteJid, {
-          text: `👥 *${meta?.subject || 'GROUP'}*\n• *Members:* ${meta?.participants.length || 0}\n• *Admins:* ${adminsCount}\n• *Group AI:* ${cfg.groupAi ? 'ON 🟢' : 'OFF 🔴'}\n• *Anti-Link:* ${cfg.antilink ? 'ON 🛡️' : 'OFF'}\n• *Anti-Spam:* ${cfg.antispam ? 'ON 🛡️' : 'OFF'}`,
-        });
+        const createdStr = meta?.creation ? new Date(meta.creation * 1000).toLocaleDateString() : 'N/A';
+        const onOff = (v?: boolean) => (v ? '🟢' : '🔴');
+        const infoCard = [
+          `╭━━〔 👥 *${(meta?.subject || 'GROUP').toUpperCase()}* 〕━━╮`,
+          `┃ 🆔 *JID:* \`${remoteJid}\``,
+          `┃ 👥 *Members:* ${meta?.participants.length || 0} • 👑 *Admins:* ${adminsCount}`,
+          `┃ 🔐 *Chat Mode:* ${meta?.announce ? 'Locked 🔒' : 'Open 🔓'} • *Created:* ${createdStr}`,
+          ...(meta?.desc ? [`┃ 📝 *Desc:* ${String(meta.desc).slice(0, 80).replace(/\n/g, ' ')}`] : []),
+          `┃ 🛡️ *SECURITY SHIELDS:*`,
+          `┃ • AntiAdmin:${onOff(cfg.antiUnauthorizedAdmin)} AntiKick:${onOff(cfg.antiakick)} NoRaid:${onOff(cfg.noraid)}`,
+          `┃ • AntiLink:${onOff(cfg.antilink)} GCStatus:${onOff(cfg.gcstatusdel || cfg.antigroupstatus)} AntiAdd:${onOff(cfg.antiadd)}`,
+          `┃ • NoFwd:${onOff(cfg.nofwd)} AntiMedia:${onOff(cfg.antimedia)} NoStick:${onOff(cfg.nostick)}`,
+          `┃ • AntiBot:${onOff(cfg.antibot)} AntiPay:${onOff(cfg.antipaymsg)} AntiDel:${onOff(cfg.antidel)}`,
+          `┃ • AntiScam:${onOff(cfg.antiscam)} AntiTag:${onOff(cfg.antitag)} BanStick:${onOff(cfg.banstick)}`,
+          `┃ 🐢 *Slowmode:* ${cfg.slowmodeSec ? `${cfg.slowmodeSec}s` : 'OFF'} • 🤐 *Muted:* ${Object.keys(cfg.mutedUsers || {}).length}`,
+          `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+        ].join('\n');
+
+        if (cmd === 'groupinfo') {
+          try {
+            const ppUrl = await this.sock?.profilePictureUrl(remoteJid, 'image');
+            if (ppUrl) {
+              const r = await fetch(ppUrl, { signal: AbortSignal.timeout(5000) });
+              if (r.ok) {
+                await this.sendReliableMessage(remoteJid, {
+                  image: Buffer.from(await r.arrayBuffer()),
+                  caption: infoCard,
+                });
+                return true;
+              }
+            }
+          } catch {}
+        }
+
+        await this.sendReliableMessage(remoteJid, { text: infoCard });
       } catch {
         await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to fetch group info.` });
       }
@@ -7278,11 +8649,70 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'resetwarn') {
+    if (cmd === 'welcome2') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      const cfg = store.getGroupConfig(remoteJid);
+      if (argLower === 'on' || argLower === 'off' || !argText) {
+        const nextVal = argLower === 'on' ? true : argLower === 'off' ? false : !Boolean(cfg.welcome2);
+        store.updateGroupConfig(remoteJid, { welcome2: nextVal });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🖼️ *WELCOME2 (Rich Photo Card):* *${nextVal ? 'ON 🟢' : 'OFF 🔴'}*`,
+        });
+        return true;
+      }
+      store.updateGroupConfig(remoteJid, { welcome2: true, customWelcome2: argText });
+      await this.sendReliableMessage(remoteJid, {
+        text: `🖼️ *WELCOME2 Card Updated & Enabled!* 🟢\nSupports: \`{user}\`, \`{group}\`, \`{count}\`, \`{desc}\``,
+      });
+      return true;
+    }
+
+    if (cmd === 'setbye') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      if (!argText) {
+        await this.sendReliableMessage(remoteJid, {
+          text: `✍️ Usage: *${prefix}setbye Goodbye @user from {group}!*\nReset: *${prefix}setbye reset*`,
+        });
+        return true;
+      }
+      if (argLower === 'reset' || argLower === 'off') {
+        store.updateGroupConfig(remoteJid, { customGoodbye: '', goodbye: argLower === 'off' ? false : store.getGroupConfig(remoteJid).goodbye });
+        await this.sendReliableMessage(remoteJid, {
+          text: argLower === 'off' ? `🔴 *Goodbye Disabled*` : `♻️ *Custom Goodbye Reset to Default!*`,
+        });
+        return true;
+      }
+      store.updateGroupConfig(remoteJid, { goodbye: true, customGoodbye: argText });
+      await this.sendReliableMessage(remoteJid, {
+        text: `✅ *Custom Goodbye Saved & Enabled!* 👋`,
+      });
+      return true;
+    }
+
+    if (cmd === 'clearwarn') {
+      if (argLower === 'all' && remoteJid.endsWith('@g.us')) {
+        try {
+          const meta = await this.sock?.groupMetadata(remoteJid);
+          const allJids = (meta?.participants || []).map((p) => p.id);
+          const cleared = store.clearWarningsBulk(allJids);
+          await this.sendReliableMessage(remoteJid, {
+            text: `🧽 *All Warnings Cleared!* (${cleared} user records reset)`,
+          });
+        } catch {
+          await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to clear group warnings.` });
+        }
+        return true;
+      }
       const target = this.extractTargetUserJid(msg, argText) || senderJid;
       store.resetWarnings(target);
       await this.sendReliableMessage(remoteJid, {
-        text: `✅ *Warnings Reset* • @${target.split('@')[0]}`,
+        text: `🧽 *Warnings Cleared* • @${target.split('@')[0]}`,
         mentions: [target],
       });
       return true;
@@ -7517,10 +8947,24 @@ class WhatsAppSession {
       return true;
     }
 
-    // 🛡️ UNAUTHORIZED ADMIN (Owner Only: Scan, Demote, Kick & Real-time Auto-Protection)
-    if (cmd === 'unauthorizedadmin') {
+    // 🛡️ UNAUTHORIZED ADMIN / ANTIADMIN (Scan, Demote, Kick & Real-time Auto-Protection)
+    if (cmd === 'unauthorizedadmin' || cmd === 'antiadmin') {
       if (!remoteJid.endsWith('@g.us')) {
         await this.sendReliableMessage(remoteJid, { text: `⚠️ Yeh command sirf WhatsApp Groups ke liye hai.` });
+        return true;
+      }
+      if (cmd === 'antiadmin' && !argText) {
+        const curAnti = Boolean(store.getGroupConfig(remoteJid).antiUnauthorizedAdmin);
+        const nextAnti = !curAnti;
+        store.updateGroupConfig(remoteJid, { antiUnauthorizedAdmin: nextAnti });
+        await this.sendReliableMessage(remoteJid, {
+          text: [
+            `╭━━━〔 🛡️ *ANTI-ADMIN SHIELD: ${nextAnti ? 'ON 🟢' : 'OFF 🔴'}* 〕━━━╮`,
+            `┃ 🛡️ *Status:* ${nextAnti ? 'Unauthorized promotions auto-demoted!' : 'Protection deactivated'}`,
+            `┃ 💡 *Extra:* *${prefix}antiadmin scan* | *${prefix}antiadmin add @user*`,
+            `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+          ].join('\n'),
+        });
         return true;
       }
 
@@ -7861,17 +9305,42 @@ class WhatsAppSession {
       return true;
     }
 
-    // 🖼️ SETGCPFP / SETGCDP (Change group profile icon)
-    if (cmd === 'setgcpfp' || cmd === 'setgcdp') {
-      if (!remoteJid.endsWith('@g.us')) {
-        await this.sendReliableMessage(remoteJid, { text: `⚠️ Yeh command sirf groups ke liye hai.` });
+    // 🖼️ SETPP / GROUPDP (Update or View Group / Bot Profile Picture)
+    if (cmd === 'setpp' || cmd === 'groupdp') {
+      const media = this.extractMediaSource(msg);
+      if (cmd === 'groupdp' && !media) {
+        if (!remoteJid.endsWith('@g.us')) {
+          await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+          return true;
+        }
+        try {
+          const ppUrl = await this.sock?.profilePictureUrl(remoteJid, 'image');
+          if (ppUrl) {
+            const r = await fetch(ppUrl, { signal: AbortSignal.timeout(5000) });
+            if (r.ok) {
+              await this.sendReliableMessage(remoteJid, {
+                image: Buffer.from(await r.arrayBuffer()),
+                caption: `📸 *Group Profile Picture • SAYRON MD*`,
+              });
+              return true;
+            }
+          }
+        } catch {}
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group ke paas koi DP nahi hai.` });
         return true;
       }
-      const media = this.extractMediaSource(msg);
+
       if (!media || media.mediaType !== 'image') {
         await this.sendReliableMessage(remoteJid, {
-          text: `🖼️ Photo par reply karein ya photo ke sath *${prefix}setgcpfp* likhein.`,
+          text: `🖼️ Photo par reply karein ya photo ke sath *${prefix}${cmd}* likhein.`,
         });
+        return true;
+      }
+      const targetPpJid = remoteJid.endsWith('@g.us')
+        ? remoteJid
+        : this.sock?.user?.id || '';
+      if (!remoteJid.endsWith('@g.us') && !isOwner) {
+        await this.sendReliableMessage(remoteJid, { text: `⛔ Owner-only for Bot DP.` });
         return true;
       }
       try {
@@ -7881,13 +9350,14 @@ class WhatsAppSession {
           {},
           { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
         )) as Buffer;
-        await this.sock?.updateProfilePicture(remoteJid, buffer);
+        if (!targetPpJid) throw new Error('No JID');
+        await this.sock?.updateProfilePicture(targetPpJid, buffer);
         await this.sendReliableMessage(remoteJid, {
-          text: `✅ *Group Profile Picture Updated!* 👑\n⚡ _SAYRON MD_`,
+          text: `✅ *${remoteJid.endsWith('@g.us') ? 'Group' : 'Bot'} Profile Picture Updated!* 👑\n⚡ _SAYRON MD_`,
         });
       } catch {
         await this.sendReliableMessage(remoteJid, {
-          text: `❌ Bot must be Group Admin to update profile picture.`,
+          text: `❌ Bot must be Group Admin to update group profile picture.`,
         });
       }
       return true;
@@ -7902,7 +9372,7 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'invite' || cmd === 'gclink') {
+    if (cmd === 'invite' || cmd === 'gclink' || cmd === 'link') {
       if (!remoteJid.endsWith('@g.us')) {
         await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
         return true;
@@ -7919,11 +9389,14 @@ class WhatsAppSession {
     }
 
     if (cmd === 'revoke') {
-      if (!remoteJid.endsWith('@g.us')) return true;
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
       try {
         const newCode = await this.sock?.groupRevokeInvite(remoteJid);
         await this.sendReliableMessage(remoteJid, {
-          text: `🔄 *Group Link Reset!*\nNew Link: https://chat.whatsapp.com/${newCode}`,
+          text: `♻️ *Group Invite Link Reset!*\n🔗 New Link: https://chat.whatsapp.com/${newCode}`,
         });
       } catch {
         await this.sendReliableMessage(remoteJid, { text: `❌ Bot must be Group Admin.` });
@@ -7932,7 +9405,10 @@ class WhatsAppSession {
     }
 
     if (cmd === 'setgname') {
-      if (!remoteJid.endsWith('@g.us') || !argText) return true;
+      if (!remoteJid.endsWith('@g.us') || !argText) {
+        await this.sendReliableMessage(remoteJid, { text: `✏️ Usage: *${prefix}setgname <new name>*` });
+        return true;
+      }
       try {
         await this.sock?.groupUpdateSubject(remoteJid, argText);
         await this.sendReliableMessage(remoteJid, {
@@ -7944,8 +9420,11 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'setgdesc') {
-      if (!remoteJid.endsWith('@g.us') || !argText) return true;
+    if (cmd === 'setdesc') {
+      if (!remoteJid.endsWith('@g.us') || !argText) {
+        await this.sendReliableMessage(remoteJid, { text: `📝 Usage: *${prefix}setdesc <new description>*` });
+        return true;
+      }
       try {
         await this.sock?.groupUpdateDescription(remoteJid, argText);
         await this.sendReliableMessage(remoteJid, {
@@ -7957,25 +9436,333 @@ class WhatsAppSession {
       return true;
     }
 
+    // 📲 .ADD (Add member by phone number)
+    if (cmd === 'add') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      const qTxt = this.extractQuotedText(msg);
+      const rawNums = (argText || qTxt)
+        .split(/[\s,;]+/)
+        .map((s) => normalizePhoneDigits(s))
+        .filter((d) => d.length >= 9 && d.length <= 15);
+      if (rawNums.length === 0) {
+        await this.sendReliableMessage(remoteJid, {
+          text: `📲 Usage: *${prefix}add 923001234567*`,
+        });
+        return true;
+      }
+      const targetJids = Array.from(new Set(rawNums.slice(0, 5).map((d) => `${d}@s.whatsapp.net`)));
+      for (const d of rawNums.slice(0, 5)) {
+        this.recentlyBotAddedUsers.set(`${remoteJid}:${d}`, Date.now());
+      }
+      try {
+        const res: any = await this.sock?.groupParticipantsUpdate(remoteJid, targetJids, 'add');
+        const results: string[] = [];
+        for (const item of Array.isArray(res) ? res : []) {
+          const st = String(item?.status || '200');
+          const uNum = String(item?.jid || '').split('@')[0];
+          if (st === '200') results.push(`✅ Added @${uNum}`);
+          else if (st === '409') results.push(`ℹ️ @${uNum} already in group`);
+          else if (st === '403' || st === '408') {
+            results.push(`🔒 @${uNum} has add-privacy ON (sending invite link...)`);
+            try {
+              const code = await this.sock?.groupInviteCode(remoteJid);
+              if (code && item?.jid) {
+                await this.sendReliableMessage(item.jid, {
+                  text: `📲 Aapko group mein invite kiya gaya hai:\nhttps://chat.whatsapp.com/${code}`,
+                });
+              }
+            } catch {}
+          } else {
+            results.push(`⚠️ @${uNum} status=${st}`);
+          }
+        }
+        await this.sendReliableMessage(remoteJid, {
+          text: results.length > 0 ? results.join('\n') : `✅ Member add processed!`,
+          mentions: targetJids,
+        });
+      } catch {
+        await this.sendReliableMessage(remoteJid, { text: `❌ Bot must be Group Admin to add members.` });
+      }
+      return true;
+    }
+
+    // 🐢 .SLOWMODE <seconds | off>
+    if (cmd === 'slowmode') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      if (!argText) {
+        const cur = store.getGroupConfig(remoteJid).slowmodeSec || 0;
+        await this.sendReliableMessage(remoteJid, {
+          text: `🐢 *SLOWMODE:* ${cur > 0 ? `${cur}s 🟢` : 'OFF 🔴'}\nUsage: *${prefix}slowmode 10* ya *${prefix}slowmode off*`,
+        });
+        return true;
+      }
+      if (argLower === 'off' || argLower === '0') {
+        store.updateGroupConfig(remoteJid, { slowmodeSec: 0 });
+        await this.sendReliableMessage(remoteJid, { text: `🐢 *SLOWMODE: OFF 🔴*` });
+        return true;
+      }
+      const m = argLower.match(/^(\d+)\s*(s|m|h)?$/);
+      if (!m) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Usage: *${prefix}slowmode 10s* | *1m* | *off*` });
+        return true;
+      }
+      let sec = parseInt(m[1], 10);
+      if (m[2] === 'm') sec *= 60;
+      if (m[2] === 'h') sec *= 3600;
+      sec = Math.max(2, Math.min(3600, sec));
+      store.updateGroupConfig(remoteJid, { slowmodeSec: sec });
+      await this.sendReliableMessage(remoteJid, {
+        text: `🐢 *SLOWMODE ACTIVATED:* *${sec}s* per message for members! 🟢`,
+      });
+      return true;
+    }
+
+    // 🤐 .MUTEUSER / 🗣️ .UNMUTEUSER
+    if (cmd === 'muteuser' || cmd === 'unmuteuser') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      const cfg = store.getGroupConfig(remoteJid);
+      const mutedMap = { ...(cfg.mutedUsers || {}) };
+      if (cmd === 'unmuteuser' && argLower === 'all') {
+        store.updateGroupConfig(remoteJid, { mutedUsers: {} });
+        await this.sendReliableMessage(remoteJid, { text: `🗣️ *All muted users unmuted!*` });
+        return true;
+      }
+      const target = this.extractTargetUserJid(msg, argText);
+      if (!target) {
+        await this.sendReliableMessage(remoteJid, {
+          text: `⚠️ Reply or @mention user with *${prefix}${cmd}*${cmd === 'muteuser' ? ' [e.g. 10m]' : ''}`,
+        });
+        return true;
+      }
+      const tNum = target.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+      if (cmd === 'muteuser') {
+        const durToken = argText.replace(/@\S+/g, '').trim();
+        const mins = durToken ? this.parseDurationMinutes(durToken) : 0;
+        const expMs = mins > 0 ? Date.now() + Math.round(mins * 60_000) : 0;
+        mutedMap[tNum] = expMs;
+        store.updateGroupConfig(remoteJid, { mutedUsers: mutedMap });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🤐 *USER MUTED:* @${tNum}${mins > 0 ? ` (${mins}m)` : ' (Until unmuted)'}\n_Unke sab messages auto-delete honge!_`,
+          mentions: [target],
+        });
+      } else {
+        delete mutedMap[tNum];
+        delete mutedMap[target];
+        store.updateGroupConfig(remoteJid, { mutedUsers: mutedMap });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🗣️ *USER UNMUTED:* @${tNum}`,
+          mentions: [target],
+        });
+      }
+      return true;
+    }
+
+    // 🎁 .GIVEAWAY <prize> | <duration e.g. 30s/2m> | <winners>
+    if (cmd === 'giveaway') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      const existing = this.activeGiveaways.get(remoteJid);
+      if (argLower === 'end' || argLower === 'draw' || argLower === 'reroll') {
+        if (!existing) {
+          await this.sendReliableMessage(remoteJid, {
+            text: `🎁 Koi active giveaway nahi chal raha. Naya start karein: *${prefix}giveaway VIP Role | 30s | 1*`,
+          });
+          return true;
+        }
+        clearTimeout(existing.timer);
+        await this.finishGiveaway(remoteJid);
+        return true;
+      }
+      if (!argText) {
+        await this.sendReliableMessage(remoteJid, {
+          text: `🎁 Usage: *${prefix}giveaway <Prize> | <Time e.g. 30s/2m> | <Winners>*\nExample: *${prefix}giveaway Nitro VIP | 30s | 1*`,
+        });
+        return true;
+      }
+      if (existing) {
+        clearTimeout(existing.timer);
+        this.activeGiveaways.delete(remoteJid);
+      }
+      const parts = argText.split('|').map((s) => s.trim()).filter(Boolean);
+      const prize = parts[0] || 'Surprise Gift 🎁';
+      const mins = parts[1] ? this.parseDurationMinutes(parts[1]) : 0.5;
+      const durationMs = Math.max(10_000, Math.min(3600_000, Math.round(mins * 60_000) || 30_000));
+      const winnersCount = Math.max(1, Math.min(10, parseInt(parts[2] || '1', 10) || 1));
+      const entrants = new Set<string>();
+      const timer = setTimeout(() => {
+        void this.finishGiveaway(remoteJid);
+      }, durationMs);
+      this.activeGiveaways.set(remoteJid, {
+        groupJid: remoteJid,
+        prize,
+        winnersCount,
+        endsAt: Date.now() + durationMs,
+        timer,
+        entrants,
+        hostJid: senderJid,
+      });
+      const secLabel = durationMs >= 60_000 ? `${Math.round(durationMs / 60_000)}m` : `${Math.round(durationMs / 1000)}s`;
+      await this.sendReliableMessage(remoteJid, {
+        text: [
+          `╭━━━〔 🎁 *GROUP GIVEAWAY STARTED!* 〕━━━╮`,
+          `┃ 🏆 *Prize:* ${prize}`,
+          `┃ 👑 *Winners:* ${winnersCount}`,
+          `┃ ⏱️ *Ends In:* ${secLabel}`,
+          `┃ 💬 *How to Enter:* Send any message / emoji in chat!`,
+          `┃ 💡 *Draw Early:* *${prefix}giveaway draw*`,
+          `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+        ].join('\n'),
+      });
+      return true;
+    }
+
+    // ⚡ .MULTIMSG <count> | <text>
+    if (cmd === 'multimsg') {
+      const splitPipe = argText.split('|');
+      let count = 0;
+      let msgBody = '';
+      if (splitPipe.length >= 2) {
+        count = parseInt(splitPipe[0].trim(), 10);
+        msgBody = splitPipe.slice(1).join('|').trim();
+      } else {
+        const m = argText.match(/^(\d+)\s+([\s\S]+)$/);
+        if (m) {
+          count = parseInt(m[1], 10);
+          msgBody = m[2].trim();
+        }
+      }
+      if (!msgBody && this.extractQuotedText(msg) && /^\d+$/.test(argText.trim())) {
+        count = parseInt(argText.trim(), 10);
+        msgBody = this.extractQuotedText(msg);
+      }
+      if (!count || !msgBody) {
+        await this.sendReliableMessage(remoteJid, {
+          text: `⚡ Usage: *${prefix}multimsg 3 | Hello Everyone!* (Max 10 messages)`,
+        });
+        return true;
+      }
+      const safeCount = Math.max(1, Math.min(10, count));
+      for (let i = 0; i < safeCount; i++) {
+        await this.sendReliableMessage(remoteJid, { text: msgBody });
+        if (i < safeCount - 1) await new Promise((r) => setTimeout(r, 380));
+      }
+      return true;
+    }
+
+    // 📂 .GCLIST (List all active WhatsApp Groups)
+    if (cmd === 'gclist') {
+      try {
+        const groups = await this.sock?.groupFetchAllParticipating();
+        const list = Object.values(groups || {});
+        const botClean = (this.sock?.user?.id || '').split(':')[0].split('@')[0];
+        const lines = list.slice(0, 35).map((g: any, i) => {
+          const isBotAdm = (g.participants || []).some((p: any) => p.id?.split('@')[0]?.split(':')[0] === botClean && p.admin);
+          return `│ ${i + 1}. *${g.subject}* (${g.participants?.length || 0} members) ${isBotAdm ? '🛡️Admin' : '👤Member'}`;
+        });
+        await this.sendReliableMessage(remoteJid, {
+          text: [
+            `╭─❒ ${toSmallCaps(`active groups (${list.length})`)} ❒`,
+            ...(lines.length > 0 ? lines : ['│ Koi group nahi mila']),
+            `╰──────────────`,
+          ].join('\n'),
+        });
+      } catch {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to load group list.` });
+      }
+      return true;
+    }
+
     // =========================================================================
-    // 🛡️ NEW GROUP & TOOLS COMMANDS (antigm, antigroupstatus, antimod, pdm, approval, approve, approveall, delete, gpp, join, etc.)
+    // 🛡️ NEW GROUP & SECURITY COMMANDS (gcstatusdel, antiakick, noraid, antiadd, nofwd, antimedia, nostick, antibot, antipaymsg, antidel, antiscam, antitag, banstick, antigm, antimod, pdm)
     // =========================================================================
     if (
       cmd === 'antigm' ||
       cmd === 'antigroupstatus' ||
+      cmd === 'gcstatusdel' ||
       cmd === 'antimod' ||
-      cmd === 'pdm'
+      cmd === 'pdm' ||
+      cmd === 'antiakick' ||
+      cmd === 'noraid' ||
+      cmd === 'antiadd' ||
+      cmd === 'nofwd' ||
+      cmd === 'antimedia' ||
+      cmd === 'nostick' ||
+      cmd === 'antibot' ||
+      cmd === 'antipaymsg' ||
+      cmd === 'antidel' ||
+      cmd === 'antiscam' ||
+      cmd === 'antitag'
     ) {
       if (!remoteJid.endsWith('@g.us')) {
         await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
         return true;
       }
       const cfg = store.getGroupConfig(remoteJid);
-      const curVal = Boolean((cfg as any)[cmd]);
+      const effectiveKey = cmd === 'gcstatusdel' ? 'antigroupstatus' : cmd;
+      const curVal = Boolean((cfg as any)[effectiveKey]);
       const nextVal = argLower === 'on' ? true : argLower === 'off' ? false : !curVal;
-      store.updateGroupConfig(remoteJid, { [cmd]: nextVal });
+      const patch: Record<string, any> = { [effectiveKey]: nextVal };
+      if (cmd === 'gcstatusdel' || cmd === 'antigroupstatus') {
+        patch.gcstatusdel = nextVal;
+        patch.antigroupstatus = nextVal;
+      }
+      store.updateGroupConfig(remoteJid, patch);
       await this.sendReliableMessage(remoteJid, {
         text: `🛡️ *${cmd.toUpperCase()}:* ${nextVal ? 'ON 🟢' : 'OFF 🔴'}`,
+      });
+      return true;
+    }
+
+    // 🚯 .BANSTICK (Ban specific sticker by reply OR toggle crash/banned-sticker shield)
+    if (cmd === 'banstick') {
+      if (!remoteJid.endsWith('@g.us')) {
+        await this.sendReliableMessage(remoteJid, { text: `⚠️ Group-only command.` });
+        return true;
+      }
+      const cfg = store.getGroupConfig(remoteJid);
+      const hashes = new Set(cfg.bannedStickerHashes || []);
+      const media = this.extractMediaSource(msg);
+      if (argLower === 'clear') {
+        store.updateGroupConfig(remoteJid, { bannedStickerHashes: [] });
+        await this.sendReliableMessage(remoteJid, { text: `🚯 *All banned stickers cleared!*` });
+        return true;
+      }
+      if (media?.mediaType === 'sticker') {
+        const rawStk = (media.targetMsg?.message as any)?.stickerMessage || (this.unwrapProtoContent(media.targetMsg?.message as any) as any)?.stickerMessage;
+        const shaRaw = rawStk?.fileSha256;
+        const shaHash = shaRaw ? Buffer.from(shaRaw).toString('base64') : '';
+        if (!shaHash) {
+          await this.sendReliableMessage(remoteJid, { text: `⚠️ Sticker hash read nahi ho saka.` });
+          return true;
+        }
+        if (argLower === 'unban' || argLower === 'remove' || argLower === 'del') {
+          hashes.delete(shaHash);
+          store.updateGroupConfig(remoteJid, { bannedStickerHashes: Array.from(hashes) });
+          await this.sendReliableMessage(remoteJid, { text: `✅ *Sticker unbanned!* (${hashes.size} banned remaining)` });
+          return true;
+        }
+        hashes.add(shaHash);
+        store.updateGroupConfig(remoteJid, { banstick: true, bannedStickerHashes: Array.from(hashes) });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🚯 *STICKER BANNED & SHIELD ON 🟢*\nAb koi bhi yeh sticker bhejega to auto-delete + warn hoga! (${hashes.size} total banned)`,
+        });
+        return true;
+      }
+      const nextVal = argLower === 'on' ? true : argLower === 'off' ? false : !Boolean(cfg.banstick);
+      store.updateGroupConfig(remoteJid, { banstick: nextVal });
+      await this.sendReliableMessage(remoteJid, {
+        text: `🚯 *BANSTICK SHIELD:* ${nextVal ? 'ON 🟢' : 'OFF 🔴'}\n💡 Reply to any sticker with *${prefix}banstick* to ban that specific sticker (${hashes.size} banned).`,
       });
       return true;
     }
@@ -8189,9 +9976,9 @@ class WhatsAppSession {
     // ⚙️ 8. BOT SYSTEM & SETTINGS
     // =========================================================================
     if (cmd === 'about') {
-      const s = store.getSettings();
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       await this.sendReliableMessage(remoteJid, {
-        text: `╭━━━〔 🤖 ${s.botName} 〕━━━╮\n┃ 👑 *Owner:* SUFYAN-X-IK (+92 346 4267218)\n┃ ⚡ *Engine:* X-IK AI v4.5 Pro\n┃ 🟢 *Watchdog:* 24/7 Active\n╰━━━━━━━━━━━━━━━━━━━━╯`,
+        text: `╭━━━〔 🤖 ${s.botName} 〕━━━╮\n┃ 👑 *Owner:* SUFYAN-X-IK (+92 313 6851406)\n┃ ⚡ *Engine:* X-IK AI v4.5 Pro\n┃ 🟢 *Watchdog:* 24/7 Active\n╰━━━━━━━━━━━━━━━━━━━━╯`,
       });
       return true;
     }
@@ -8283,7 +10070,7 @@ class WhatsAppSession {
         `┃ 🛡️ *Watchdog Guard:* ACTIVE (25s)`,
         `┃ 🧠 *V8 Heap Memory:* \`${(mem.heapUsed / 1024 / 1024).toFixed(1)} / ${(mem.heapTotal / 1024 / 1024).toFixed(1)} MB\``,
         `┃ ⚡ *Active Sessions:* 24/7 Data-Off Ready`,
-        `┃ 👑 *Owner:* SUFYAN-X-IK (+92 346 4267218)`,
+        `┃ 👑 *Owner:* SUFYAN-X-IK (+92 313 6851406)`,
         `╰━━━〔 ⚡ *SAYRON MD BOT* ⚡ 〕━━━╯`,
       ].join('\n');
       await this.sendReliableMessage(remoteJid, {
@@ -8300,7 +10087,7 @@ class WhatsAppSession {
         `┃ 👑 *Build:* SAYRON MD v5.0.0 PRO`,
         `┃ ⚡ *Engine:* Neural Hybrid AI Framework`,
         `┃ 💎 *Founder:* SUFYAN-X-IK`,
-        `┃ 📞 *Official Contact:* +92 346 4267218`,
+        `┃ 📞 *Official Contact:* +92 313 6851406`,
         `╰━━━〔 👑 *SAYRON MD BOT* 👑 〕━━━╯`,
       ].join('\n');
       await this.sendReliableMessage(remoteJid, {
@@ -8324,7 +10111,7 @@ class WhatsAppSession {
         `┃ 🧹 *Memory Cleared:* \`${memMb} MB\` Active`,
         `┃ 🛡️ *Queue Status:* 100% Optimized`,
         `┃ 🌐 *Cluster Server:* ${getServerDefById(this.serverId).name}`,
-        `┃ 👑 *Master:* SUFYAN-X-IK (+92 346 4267218)`,
+        `┃ 👑 *Master:* SUFYAN-X-IK (+92 313 6851406)`,
         `╰━━━〔 ⚡ *SAYRON MD BOT* ⚡ 〕━━━╯`,
       ].join('\n');
       await this.sendReliableMessage(remoteJid, {
@@ -8429,60 +10216,65 @@ class WhatsAppSession {
     }
 
     if (cmd === 'settings') {
-      const s = store.getSettings();
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       await this.sendReliableMessage(remoteJid, {
-        text: `🔧 *X-IK SETTINGS*\n• Prefix: \`${s.prefix}\`\n• Language: *${s.language}*\n• Mode: *${s.personality}*\n• AutoReply: *${store.getAiMode() ? 'ON' : 'OFF'}*\n• AutoStatus: *${s.autoStatusView ? 'ON' : 'OFF'}*\n• StatusLike: *${s.autoStatusLike ? 'ON' : 'OFF'}*\n• AutoReact: *${s.autoReact ? 'ON' : 'OFF'}*`,
+        text: `🔧 *${s.botName || 'X-IK'} SETTINGS*\n• Prefix: \`${s.prefix}\`\n• Language: *${s.language}*\n• Mode: *${s.personality}*\n• AutoReply: *${s.aiEnabled ? 'ON' : 'OFF'}*\n• AutoStatus: *${s.autoStatusView ? 'ON' : 'OFF'}*\n• StatusLike: *${s.autoStatusLike ? 'ON' : 'OFF'}*\n• AutoReact: *${s.autoReact ? 'ON' : 'OFF'}*`,
       });
       return true;
     }
 
     if (cmd === 'language') {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🌐 *Language:* ${store.getSettings().language}`,
+          text: `🌐 *Language:* ${s.language}`,
         });
         return true;
       }
-      store.updateSettings({ language: argText });
+      if (!isOwner) return true;
+      store.updateBotInstanceConfig(this.sessionId, { language: argText });
       await this.sendReliableMessage(remoteJid, { text: `✅ *Language:* ${argText}` });
       return true;
     }
 
     if (cmd === 'personality') {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🎭 *Personality:* ${store.getSettings().personality}`,
+          text: `🎭 *Personality:* ${s.personality}`,
         });
         return true;
       }
+      if (!isOwner) return true;
       const allowed = ['friendly', 'professional', 'funny', 'developer', 'heavy'];
       const chosen = allowed.includes(argLower) ? (argLower as any) : 'friendly';
-      store.updateSettings({ personality: chosen });
+      store.updateBotInstanceConfig(this.sessionId, { personality: chosen });
       await this.sendReliableMessage(remoteJid, { text: `✅ *Personality:* ${chosen.toUpperCase()}` });
       return true;
     }
 
     // =========================================================================
-    // 🛡️ .MODE (Public / Private / Self / Maintenance Mode Switcher)
+    // 🛡️ .MODE (Public / Private / Self / Maintenance Mode Switcher — Per Bot)
     // =========================================================================
     if (cmd === 'mode' || cmd === 'botmode') {
-      const currentMode = store.getSettings().botMode || 'public';
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
+      const currentMode = s.botMode || 'public';
       if (!argText) {
         const modeBadge =
-          currentMode === 'self'
+          currentMode === 'self' || currentMode === 'private'
             ? '🔒 PRIVATE / SELF (Owner-Only)'
             : currentMode === 'maintenance'
             ? '🚧 MAINTENANCE (Paused)'
             : '🟢 PUBLIC (Everyone)';
         await this.sendReliableMessage(remoteJid, {
           text: [
-            `╭━━━〔 👑 *SAYRON MD MODE* 👑 〕━━━╮`,
+            `╭━━━〔 👑 *${s.botName || 'SAYRON MD'} MODE* 👑 〕━━━╮`,
             `┃ ⚡ *Active Mode:* ${modeBadge}`,
             `┣━━━━━━━━━━━━━━━━━━━━━━━━━━┫`,
             `┃ 🛠️ *How to change (Owner only):*`,
             `┃ ❖ *.mode public*   ➜ Open to everyone in groups & DMs`,
-            `┃ ❖ *.mode private*  ➜ Bot only responds to SUFYAN-X-IK`,
-            `┃ ❖ *.mode self*     ➜ Bot only responds to SUFYAN-X-IK`,
+            `┃ ❖ *.mode private*  ➜ Bot only responds to Owner`,
+            `┃ ❖ *.mode self*     ➜ Bot only responds to Owner`,
             `┃ ❖ *.mode maintenance* ➜ Maintenance mode (Pause bot)`,
             `╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
           ].join('\n'),
@@ -8492,35 +10284,35 @@ class WhatsAppSession {
 
       if (!isOwner) {
         await this.sendReliableMessage(remoteJid, {
-          text: `⛔ *ACCESS DENIED!* 👑\nYeh command sirf Bot Owner (*SUFYAN-X-IK*) use kar sakte hain.`,
+          text: `⛔ *ACCESS DENIED!* 👑\nYeh command sirf is Bot ke Owner use kar sakte hain.`,
         });
         return true;
       }
 
       const target = argLower.trim();
       if (target === 'public' || target === 'pub' || target === 'open') {
-        store.updateSettings({ botMode: 'public', maintenanceMode: false });
-        store.addAuditLog('Owner', 'MODE_CHANGE', 'Switched to PUBLIC mode via WhatsApp (.mode public)', 'SUCCESS');
+        store.updateBotInstanceConfig(this.sessionId, { botMode: 'public', maintenanceMode: false });
+        store.addSessionConnectionLog(this.sessionId, 'INFO', 'Switched bot to PUBLIC mode via WhatsApp');
         await this.sendReliableMessage(remoteJid, {
-          text: `✅ *SAYRON MD IS NOW IN PUBLIC MODE!* 🟢\n\nAb tamam users aur groups mein bot commands execute kar sakein gy.`,
+          text: `✅ *YOUR BOT IS NOW IN PUBLIC MODE!* 🟢\n\nAb tamam users aur groups mein bot commands execute kar sakein gy.`,
         });
         return true;
       }
 
       if (target === 'private' || target === 'self' || target === 'pvt') {
-        store.updateSettings({ botMode: 'self', maintenanceMode: false });
-        store.addAuditLog('Owner', 'MODE_CHANGE', 'Switched to PRIVATE/SELF mode via WhatsApp (.mode private)', 'SUCCESS');
+        store.updateBotInstanceConfig(this.sessionId, { botMode: 'self', maintenanceMode: false });
+        store.addSessionConnectionLog(this.sessionId, 'INFO', 'Switched bot to PRIVATE/SELF mode via WhatsApp');
         await this.sendReliableMessage(remoteJid, {
-          text: `🔒 *SAYRON MD IS NOW IN PRIVATE / SELF MODE!* 🛡️\n\nBot ab sirf aapke (*Owner*) commands par respond karega. Public users ignore honge.`,
+          text: `🔒 *YOUR BOT IS NOW IN PRIVATE / SELF MODE!* 🛡️\n\nBot ab sirf aapke (*Owner*) commands par respond karega. Public users ignore honge.`,
         });
         return true;
       }
 
       if (target === 'maintenance' || target === 'maint') {
-        store.updateSettings({ botMode: 'maintenance', maintenanceMode: true });
-        store.addAuditLog('Owner', 'MODE_CHANGE', 'Switched to MAINTENANCE mode via WhatsApp (.mode maintenance)', 'WARN');
+        store.updateBotInstanceConfig(this.sessionId, { botMode: 'maintenance', maintenanceMode: true });
+        store.addSessionConnectionLog(this.sessionId, 'WARN', 'Switched bot to MAINTENANCE mode via WhatsApp');
         await this.sendReliableMessage(remoteJid, {
-          text: `🚧 *SAYRON MD IS NOW IN MAINTENANCE MODE!* ⚠️\n\nBot updates k liye pause kar diya gaya hai. Dobara chalane k liye *.mode public* likhein.`,
+          text: `🚧 *YOUR BOT IS NOW IN MAINTENANCE MODE!* ⚠️\n\nBot updates k liye pause kar diya gaya hai. Dobara chalane k liye *.mode public* likhein.`,
         });
         return true;
       }
@@ -8532,28 +10324,31 @@ class WhatsAppSession {
     }
 
     if (cmd === 'prefix' || cmd === 'setprefix') {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🔖 *Prefix:* \`${store.getSettings().prefix}\``,
+          text: `🔖 *Prefix:* \`${s.prefix}\``,
         });
         return true;
       }
       if (!isOwner) return true;
       const newP = argText.trim().slice(0, 3);
-      store.updateSettings({ prefix: newP });
+      store.updateBotInstanceConfig(this.sessionId, { prefix: newP });
       await this.sendReliableMessage(remoteJid, { text: `✅ *Prefix:* \`${newP}\`` });
       return true;
     }
 
     if (cmd === 'autoreply') {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `🤖 *AutoReply:* ${store.getAiMode() ? 'ON' : 'OFF'}`,
+          text: `🤖 *AutoReply:* ${s.aiEnabled ? 'ON' : 'OFF'}`,
         });
         return true;
       }
+      if (!isOwner) return true;
       const next = argLower === 'on';
-      store.setAiMode(next, 'WhatsApp (.autoreply)');
+      store.updateBotInstanceConfig(this.sessionId, { aiEnabled: next });
       await this.sendReliableMessage(remoteJid, {
         text: `✅ *AutoReply:* ${next ? 'ON 🟢' : 'OFF 🔴'}`,
       });
@@ -8561,8 +10356,9 @@ class WhatsAppSession {
     }
 
     if (cmd === 'typing') {
+      if (!isOwner) return true;
       const next = argLower === 'off' ? false : true;
-      store.updateSettings({ typingIndicator: next });
+      store.updateBotInstanceConfig(this.sessionId, { typingIndicator: next });
       await this.sendReliableMessage(remoteJid, {
         text: `⌨️ *Typing:* ${next ? 'ON 🟢' : 'OFF 🔴'}`,
       });
@@ -8570,8 +10366,9 @@ class WhatsAppSession {
     }
 
     if (cmd === 'read') {
+      if (!isOwner) return true;
       const next = argLower === 'off' ? false : true;
-      store.updateSettings({ autoRead: next });
+      store.updateBotInstanceConfig(this.sessionId, { autoRead: next });
       await this.sendReliableMessage(remoteJid, {
         text: `👀 *AutoRead:* ${next ? 'ON 🟢' : 'OFF 🔴'}`,
       });
@@ -8579,9 +10376,10 @@ class WhatsAppSession {
     }
 
     if (cmd === 'presence') {
+      if (!isOwner) return true;
       const valid = ['available', 'composing', 'paused', 'unavailable'];
       const pMode = valid.includes(argLower) ? (argLower as any) : 'available';
-      store.updateSettings({ presenceMode: pMode });
+      store.updateBotInstanceConfig(this.sessionId, { presenceMode: pMode });
       await this.sock?.sendPresenceUpdate(pMode, remoteJid).catch(() => {});
       await this.sendReliableMessage(remoteJid, { text: `🟢 *Presence:* ${pMode}` });
       return true;
@@ -8653,19 +10451,22 @@ class WhatsAppSession {
     }
 
     if (cmd === 'shutdown') {
-      store.setAiMode(false, 'Owner Shutdown');
-      await this.sendReliableMessage(remoteJid, { text: `🛑 *X-IK AI Stopped (Standby)*` });
+      if (!isOwner) return true;
+      store.updateBotInstanceConfig(this.sessionId, { aiEnabled: false });
+      await this.sendReliableMessage(remoteJid, { text: `🛑 *AI Stopped (Standby)* for your bot.` });
       return true;
     }
 
     if (cmd === 'maintenance') {
+      if (!isOwner) return true;
+      const cur = store.getEffectiveSettingsForSession(this.sessionId);
       const next =
         argLower === 'on'
           ? true
           : argLower === 'off'
           ? false
-          : !store.getSettings().maintenanceMode;
-      store.updateSettings({ maintenanceMode: next });
+          : !cur.maintenanceMode;
+      store.updateBotInstanceConfig(this.sessionId, { maintenanceMode: next });
       await this.sendReliableMessage(remoteJid, {
         text: `🛠️ *Maintenance:* ${next ? 'ON 🟡' : 'OFF 🟢'}`,
       });
@@ -8708,74 +10509,64 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'setname') {
+    if (cmd === 'setname' || cmd === 'setbotname') {
+      if (cmd === 'setname' && remoteJid.endsWith('@g.us')) {
+        const isAdm = await this.isSenderGroupAdmin(remoteJid, senderJid, isOwner);
+        if (!isAdm) {
+          await this.sendReliableMessage(remoteJid, { text: `⚠️ Group Admin permission required.` });
+          return true;
+        }
+        if (!argText) {
+          await this.sendReliableMessage(remoteJid, { text: `✏️ Usage: *${prefix}setname <new group name>*` });
+          return true;
+        }
+        try {
+          await this.sock?.groupUpdateSubject(remoteJid, argText);
+          await this.sendReliableMessage(remoteJid, { text: `✅ *Group Name Updated:* ${argText}` });
+        } catch {
+          await this.sendReliableMessage(remoteJid, { text: `❌ Bot must be Group Admin.` });
+        }
+        return true;
+      }
+      if (!isOwner) return true;
       if (!argText) return true;
-      store.updateSettings({ botName: argText });
-      await this.sock?.updateProfileName(argText).catch(() => {});
-      await this.sendReliableMessage(remoteJid, { text: `✅ *Bot Name:* ${argText}` });
+      const updated = store.updateBotInstanceConfig(this.sessionId, { botName: argText });
+      await this.sock?.updateProfileName(updated.botName).catch(() => {});
+      await this.sendReliableMessage(remoteJid, { text: `✅ *Your Bot Name:* ${updated.botName}` });
       return true;
     }
 
     if (cmd === 'setbio') {
+      if (!isOwner) return true;
       if (!argText) return true;
-      store.updateSettings({ botBio: argText });
+      store.updateBotInstanceConfig(this.sessionId, { botBio: argText });
       await this.sock?.updateProfileStatus(argText).catch(() => {});
-      await this.sendReliableMessage(remoteJid, { text: `✅ *Bot Bio:* ${argText}` });
+      await this.sendReliableMessage(remoteJid, { text: `✅ *Your Bot Bio:* ${argText}` });
       return true;
     }
 
     if (cmd === 'setmenu') {
+      if (!isOwner) return true;
       if (!argText) {
         await this.sendReliableMessage(remoteJid, {
-          text: `⚙️ Usage:\n• *${prefix}setmenu <Title>*\n• *${prefix}setmenu channel https://whatsapp.com/channel/...*`,
+          text: `⚙️ Usage:\n• *${prefix}setmenu <Title>*\n• Or change Top Menu Pic & Name from the website Bot Settings.`,
         });
         return true;
       }
       if (argLower.startsWith('channel ')) {
-        const rawArg = argText.slice(8).trim();
-        if (rawArg.endsWith('@newsletter')) {
-          store.updateSettings({ channelJid: rawArg });
-          await this.sendReliableMessage(remoteJid, {
-            text: `✅ *Channel Connected!*`,
-          });
-        } else {
-          const resolved = await resolveChannelJidFromInvite(this.sock, rawArg);
-          await this.sendReliableMessage(remoteJid, {
-            text: `✅ *Channel Connected!* (${resolved || 'Invite Saved'})`,
-          });
-        }
-      } else {
-        store.updateSettings({ menuTitle: argText.trim() });
-        await this.sendReliableMessage(remoteJid, { text: `✅ *Menu Title:* ${argText.trim()}` });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🔒 *Channel JID is locked!* Official SAYRON MD channel JID cannot be changed by users.`,
+        });
+        return true;
       }
+      store.updateBotInstanceConfig(this.sessionId, { menuTitle: argText.trim().slice(0, 40) });
+      await this.sendReliableMessage(remoteJid, { text: `✅ *Your Menu Title:* ${argText.trim()}` });
       return true;
     }
 
     if (cmd === 'setimage' || cmd === 'setgif') {
+      if (!isOwner) return true;
       const media = this.extractMediaSource(msg);
-      if (media && media.mediaType === 'video') {
-        try {
-          const buffer = (await downloadMediaMessage(
-            media.targetMsg as any,
-            'buffer',
-            {},
-            { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
-          )) as Buffer;
-          const ok = await saveCustomMenuVideoAsMp4(buffer);
-          if (ok) {
-            await this.sendReliableMessage(remoteJid, {
-              text: `✅ *Top Menu Animated GIF Updated from your video!*`,
-            });
-          } else {
-            await this.sendReliableMessage(remoteJid, {
-              text: `⚠️ Failed to convert video to GIF banner.`,
-            });
-          }
-        } catch {
-          await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to save menu video/GIF.` });
-        }
-        return true;
-      }
       if (media && media.mediaType === 'image') {
         try {
           const buffer = (await downloadMediaMessage(
@@ -8784,26 +10575,48 @@ class WhatsAppSession {
             {},
             { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
           )) as Buffer;
-          const customPath = path.resolve(process.cwd(), '.data', 'custom_menu_banner.jpg');
-          fs.writeFileSync(customPath, buffer);
-          store.updateSettings({ menuImage: '.data/custom_menu_banner.jpg' });
+          const bannersDir = path.resolve(process.cwd(), '.data', 'menu_banners');
+          if (!fs.existsSync(bannersDir)) fs.mkdirSync(bannersDir, { recursive: true });
+          const safeSid = this.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const destPath = path.resolve(bannersDir, `banner_${safeSid}.jpg`);
+          if (!destPath.startsWith(bannersDir + path.sep)) {
+            await this.sendReliableMessage(remoteJid, { text: `⚠️ Invalid banner path.` });
+            return true;
+          }
+          fs.writeFileSync(destPath, buffer);
+          store.updateBotInstanceConfig(this.sessionId, {
+            menuImage: `.data/menu_banners/banner_${safeSid}.jpg`,
+          });
+          invalidateSessionMenuImageCache(this.sessionId);
+          this.cachedMenuHeaderMedia = null;
           await this.sendReliableMessage(remoteJid, {
-            text: `✅ *MENU_IMAGE Updated from attached photo!*`,
+            text: `✅ *Your Bot Top Menu Pic Updated!* (Sirf aapke bot par apply hua hai)`,
           });
         } catch {
-          await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to save menu image.` });
+          await this.sendReliableMessage(remoteJid, { text: `⚠️ Failed to save your menu image.` });
         }
         return true;
       }
-      if (argText) {
-        store.updateSettings({ menuImage: argText.trim() });
+      if (argLower === 'reset' || argLower === 'default') {
+        store.updateBotInstanceConfig(this.sessionId, { menuImage: '' });
+        invalidateSessionMenuImageCache(this.sessionId);
+        this.cachedMenuHeaderMedia = null;
         await this.sendReliableMessage(remoteJid, {
-          text: `✅ *MENU_IMAGE Updated!*`,
+          text: `✅ *Your Bot Top Menu Pic reset to default!*`,
+        });
+        return true;
+      }
+      if (argText && (argText.trim().startsWith('https://') || argText.trim().startsWith('http://'))) {
+        store.updateBotInstanceConfig(this.sessionId, { menuImage: argText.trim() });
+        invalidateSessionMenuImageCache(this.sessionId);
+        this.cachedMenuHeaderMedia = null;
+        await this.sendReliableMessage(remoteJid, {
+          text: `✅ *Your Bot Top Menu Pic Updated!*`,
         });
         return true;
       }
       await this.sendReliableMessage(remoteJid, {
-        text: `🖼️ Reply to a photo with *${prefix}setimage* or pass an image URL: *${prefix}setimage https://...*`,
+        text: `🖼️ Reply to a photo with *${prefix}setimage*, pass *${prefix}setimage reset*, or change it from website *Bot Settings*.`,
       });
       return true;
     }
@@ -8826,10 +10639,11 @@ class WhatsAppSession {
     // =========================================================================
     if (cmd === 'bv') {
       const mem = (process.memoryUsage().heapUsed / 1024 / 1024).toFixed(1);
+      const eff = store.getEffectiveSettingsForSession(this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: [
           `╭─❒ ${toSmallCaps('sayron md version')} ❒`,
-          `│ 🤖 *Bot:* ${store.getSettings().botName} v5.2 PRO`,
+          `│ 🤖 *Bot:* ${eff.botName} v5.2 PRO`,
           `│ ⚙️ *Engine:* Baileys Multi-Device`,
           `│ 🟢 *Node:* ${process.version} • *RAM:* ${mem} MB`,
           `│ ⏱️ *Uptime:* ${formatUptime(store.bootTimeMs)}`,
@@ -8942,17 +10756,206 @@ class WhatsAppSession {
       return true;
     }
 
-    if (cmd === 'ajoin' || cmd === 'antidelete' || cmd === 'antivv' || cmd === 'alwaysonline' || cmd === 'autoread' || cmd === 'callmusic') {
+    if (cmd === 'callmusic' || cmd === 'callplay') {
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
+      const gainDb = typeof s.callMusicGainDb === 'number' ? s.callMusicGainDb : 10;
+      const media = this.extractMediaSource(msg);
+      const isAudioDoc =
+        media?.mediaType === 'document' &&
+        /audio|mp3|wav|ogg|m4a|aac|flac/i.test(
+          `${media.mimeType || ''} ${media.details?.fileName || ''}`
+        );
+      const isTaggedTrack = Boolean(
+        media && (media.mediaType === 'audio' || media.mediaType === 'video' || isAudioDoc)
+      );
+
+      // 1. Direct .callplay or .callmusic play → Blast loud boosted song into current chat/group right now
+      if (cmd === 'callplay' || argLower === 'play' || argLower === 'ptt' || argLower === 'voice') {
+        if (!isOwner) return true;
+        const asPtt = argLower === 'ptt' || argLower === 'voice';
+        const ok = await this.sendBoostedCallMusicToChat(remoteJid, asPtt);
+        if (!ok) {
+          await this.sendReliableMessage(remoteJid, {
+            text: `❌ Koi Call Music track set nahi hai!\nKisi bhi song/audio par reply kar ke *${prefix}callmusic* likhein ya *${prefix}callmusic <song name>* likhein.`,
+          });
+        }
+        return true;
+      }
+
+      // 2. Tagging/Replying to a Song, Audio, Voice Note, or Video with .callmusic → Save + Loud Boost + Turn ON
+      if (isTaggedTrack && media) {
+        if (!isOwner) return true;
+        try {
+          const buf = (await downloadMediaMessage(
+            media.targetMsg as any,
+            'buffer',
+            {},
+            { logger: silentLogger, reuploadRequest: this.sock!.updateMediaMessage }
+          )) as Buffer;
+          if (!buf || buf.length < 1500) {
+            throw new Error('Empty audio buffer');
+          }
+          const rawTitle =
+            argText ||
+            media.details?.fileName?.replace(/\.[^/.]+$/, '') ||
+            'Tagged Call Song';
+          const ext =
+            media.mediaType === 'video'
+              ? 'mp4'
+              : (media.mimeType || '').includes('ogg')
+              ? 'ogg'
+              : (media.mimeType || '').includes('mp4') || (media.mimeType || '').includes('m4a')
+              ? 'm4a'
+              : 'mp3';
+          const saved = await this.boostAndSaveCallMusicAudio(buf, rawTitle, gainDb, ext);
+          await this.sendReliableMessage(remoteJid, {
+            text: [
+              `╭─❒ ${toSmallCaps('call music activated')} ❒`,
+              `│ 🎵 *Saved Track:* ${saved.title}`,
+              `│ 🔊 *Volume Boost:* +${saved.gainDb}dB ${saved.boosted ? '(Loudness Boosted 🔥)' : '(Original)'}`,
+              `│ 🟢 *Call Music:* ON`,
+              `╰──────────────`,
+              ``,
+              `📢 *How It Plays:*`,
+              `• Incoming WhatsApp calls par yeh loud song auto-send hoga.`,
+              `• Kisi bhi chat/group mein teez awaaz chalane ke liye *${prefix}callplay* (ya *${prefix}callmusic play*) likhein.`,
+              `• *WhatsApp Group Call Note:* WhatsApp Linked Devices bots ko live WebRTC call mic stream mein direct audio inject karne ki ijazat nahi deta — Group Call par teez awaaz chalane ke liye website ke *Songs Deck* (jahan yeh boosted track loaded hai) par *200% Call Speaker Boost* ON kar ke play karein!`,
+            ].join('\n'),
+          });
+        } catch {
+          await this.sendReliableMessage(remoteJid, {
+            text: `❌ Tagged song download/process karne mein error aaya. Dubara audio par reply kar ke *${prefix}callmusic* likhein.`,
+          });
+        }
+        return true;
+      }
+
+      // 3. No args → Status card
+      if (!argText || argLower === 'status') {
+        const hasCustom = Boolean(s.callMusicTrackPath && fs.existsSync(s.callMusicTrackPath));
+        await this.sendReliableMessage(remoteJid, {
+          text: [
+            `╭─❒ ${toSmallCaps('call music engine')} ❒`,
+            `│ 🎵 *Status:* ${s.callMusic ? 'ONLINE 🟢' : 'OFFLINE 🔴'}`,
+            `│ 📀 *Track:* ${hasCustom ? s.callMusicTrackTitle || 'Tagged Song' : `${store.getSongs()?.[0]?.title || 'Default Playlist'} (Default)`}`,
+            `│ 🔊 *Loud Boost:* +${gainDb}dB`,
+            `│ 📵 *Auto Call Decline:* ${s.callMusicAutoReject !== false ? 'ON' : 'OFF'}`,
+            `╰──────────────`,
+            ``,
+            `💡 *Commands:*`,
+            `• Kisi bhi song par reply kar ke *${prefix}callmusic* likhein (Save + ON + Loud Boost)`,
+            `• *${prefix}callmusic <song name>* — Song search kar ke set karein`,
+            `• *${prefix}callplay* — Active chat/group mein teez awaaz song bhejein`,
+            `• *${prefix}callmusic boost 14* — Volume boost badhayein (0–18dB)`,
+            `• *${prefix}callmusic on* / *off* / *clear*`,
+          ].join('\n'),
+        });
+        return true;
+      }
+
+      if (!isOwner) return true;
+
+      if (argLower === 'on' || argLower === '1') {
+        store.updateBotInstanceConfig(this.sessionId, { callMusic: true });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🎵 *CALL MUSIC: ON 🟢*\nTrack: *${s.callMusicTrackTitle || store.getSongs()?.[0]?.title || 'Default Track'}* (+${gainDb}dB)`,
+        });
+        return true;
+      }
+
+      if (argLower === 'off' || argLower === '0') {
+        store.updateBotInstanceConfig(this.sessionId, { callMusic: false });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🛑 *CALL MUSIC: OFF 🔴*`,
+        });
+        return true;
+      }
+
+      if (argLower === 'clear' || argLower === 'reset') {
+        const trackPath = this.getCallMusicTrackFilePath();
+        try {
+          if (fs.existsSync(trackPath)) fs.unlinkSync(trackPath);
+          if (fs.existsSync(`${trackPath}.raw`)) fs.unlinkSync(`${trackPath}.raw`);
+        } catch {}
+        store.updateBotInstanceConfig(this.sessionId, {
+          callMusicTrackPath: '',
+          callMusicTrackTitle: '',
+        });
+        await this.sendReliableMessage(remoteJid, {
+          text: `🧹 *Tagged Call Music Track Cleared!*`,
+        });
+        return true;
+      }
+
+      if (argLower.startsWith('reject ')) {
+        const rejOn = !argLower.includes('off');
+        store.updateBotInstanceConfig(this.sessionId, { callMusicAutoReject: rejOn });
+        await this.sendReliableMessage(remoteJid, {
+          text: `📵 *Call Auto-Decline:* *${rejOn ? 'ON 🟢' : 'OFF 🔴'}*`,
+        });
+        return true;
+      }
+
+      if (argLower.startsWith('boost')) {
+        const num = parseInt(argLower.replace(/[^0-9]/g, ''), 10);
+        const nextDb = isNaN(num) ? 14 : Math.max(0, Math.min(18, num));
+        const rawPath = `${this.getCallMusicTrackFilePath()}.raw`;
+        if (fs.existsSync(rawPath)) {
+          const rawBuf = fs.readFileSync(rawPath);
+          await this.boostAndSaveCallMusicAudio(
+            rawBuf,
+            s.callMusicTrackTitle || 'Tagged Call Song',
+            nextDb,
+            'bin'
+          );
+        } else {
+          store.updateBotInstanceConfig(this.sessionId, { callMusicGainDb: nextDb });
+        }
+        await this.sendReliableMessage(remoteJid, {
+          text: `🔊 *Call Music Volume Boost updated to:* *+${nextDb}dB* 🔥`,
+        });
+        return true;
+      }
+
+      // 4. .callmusic <song name> → Fetch song by name, boost & save
+      await this.sendReliableMessage(remoteJid, {
+        text: `🔍 *Searching & Loud-Boosting:* "${argText}"... 🎵`,
+      });
+      try {
+        const fetched = await fetchPlayableSong(argText);
+        if (!fetched?.audioBuffer || fetched.audioBuffer.length < 2000) {
+          await this.sendReliableMessage(remoteJid, {
+            text: `❌ "${argText}" nahi mila. Koi audio file bhej kar reply mein *${prefix}callmusic* likhein!`,
+          });
+          return true;
+        }
+        const saved = await this.boostAndSaveCallMusicAudio(
+          fetched.audioBuffer,
+          fetched.title || argText,
+          gainDb,
+          'mp3'
+        );
+        await this.sendReliableMessage(remoteJid, {
+          text: `✅ *CALL MUSIC SET & ON 🟢*\n🎵 *Track:* ${saved.title}\n🔊 *Boost:* +${saved.gainDb}dB\n💡 Blast karne ke liye *${prefix}callplay* likhein!`,
+        });
+      } catch {
+        await this.sendReliableMessage(remoteJid, {
+          text: `❌ Song fetch fail ho gaya. Audio ko tag kar ke *${prefix}callmusic* likhein!`,
+        });
+      }
+      return true;
+    }
+
+    if (cmd === 'ajoin' || cmd === 'antidelete' || cmd === 'antivv' || cmd === 'alwaysonline' || cmd === 'autoread') {
       const propMap: Record<string, keyof ReturnType<typeof store.getSettings>> = {
         ajoin: 'autoJoin',
         antidelete: 'antiDelete',
         antivv: 'antiVv',
         alwaysonline: 'alwaysOnline',
         autoread: 'autoRead',
-        callmusic: 'callMusic',
       };
       const key = propMap[cmd];
-      const s = store.getSettings();
+      const s = store.getEffectiveSettingsForSession(this.sessionId);
       if (!argText) {
         if (cmd === 'ajoin' && /chat\.whatsapp\.com\//i.test(this.extractQuotedText(msg))) {
           const qCode = this.extractQuotedText(msg).match(/chat\.whatsapp\.com\/([0-9A-Za-z]{16,30})/i)?.[1];
@@ -8968,6 +10971,7 @@ class WhatsAppSession {
         });
         return true;
       }
+      if (!isOwner) return true;
       if (cmd === 'ajoin' && /chat\.whatsapp\.com\//i.test(argText)) {
         const code = argText.match(/chat\.whatsapp\.com\/([0-9A-Za-z]{16,30})/i)?.[1];
         if (code) {
@@ -8981,9 +10985,9 @@ class WhatsAppSession {
         }
       }
       const next = argLower === 'on' ? true : argLower === 'off' ? false : !Boolean((s as any)[key]);
-      store.updateSettings({ [key]: next } as any);
+      store.updateBotInstanceConfig(this.sessionId, { [key]: next } as any);
       if (cmd === 'alwaysonline') {
-        store.updateSettings({ presenceMode: next ? 'available' : 'paused' });
+        store.updateBotInstanceConfig(this.sessionId, { presenceMode: next ? 'available' : 'paused' });
       }
       await this.sendReliableMessage(remoteJid, {
         text: `✅ *${cmd.toUpperCase()}:* ${next ? 'ON 🟢' : 'OFF 🔴'}`,
@@ -9122,10 +11126,13 @@ class WhatsAppSession {
 
     if (cmd === 'reload') {
       this.groupMetaCache.clear();
-      const pMode = store.getSettings().presenceMode || 'available';
+      this.cachedMenuHeaderMedia = null;
+      invalidateSessionMenuImageCache(this.sessionId);
+      const eff = store.getEffectiveSettingsForSession(this.sessionId);
+      const pMode = eff.presenceMode || 'available';
       await this.sock?.sendPresenceUpdate(pMode).catch(() => {});
       await this.sendReliableMessage(remoteJid, {
-        text: `🔄 *SAYRON MD Reloaded!* Caches cleared & config refreshed cleanly.`,
+        text: `🔄 *${eff.botName || 'SAYRON MD'} Reloaded!* Caches cleared & config refreshed cleanly.`,
       });
       return true;
     }
@@ -9168,7 +11175,7 @@ class WhatsAppSession {
       try {
         const vm = await import('vm');
         const sandbox: any = {
-          botName: store.getSettings().botName,
+          botName: store.getEffectiveSettingsForSession(this.sessionId).botName,
           uptime: formatUptime(store.bootTimeMs),
           Math,
           Date,
@@ -9356,7 +11363,7 @@ class WhatsAppSession {
       if (!quotedMedia && !finalPayText) {
         const payText =
           store.getSettings().payInfo ||
-          'EasyPaisa / JazzCash / SadaPay: +92 346 4267218 (SUFYAN-X-IK)';
+          'EasyPaisa / JazzCash / SadaPay: +92 313 6851406 (SUFYAN-X-IK)';
         await this.sendReliableMessage(remoteJid, {
           text: [
             `╭─❒ ${toSmallCaps('payment broadcast')} ❒`,
@@ -9506,7 +11513,7 @@ class WhatsAppSession {
     // If user explicitly prefixed with `.` (e.g., `.hello`, `.kya hal ha`, `.who are you`),
     // never ignore it — answer immediately using X-IK AI!
     if (hasPrefix && bodyWithoutPrefix.length > 1 && /^[a-zA-Z]/.test(bodyWithoutPrefix)) {
-      const aiOut = await runDedicatedAiTool('ask', bodyWithoutPrefix);
+      const aiOut = await runDedicatedAiTool('ask', bodyWithoutPrefix, undefined, this.sessionId);
       await this.sendReliableMessage(remoteJid, {
         text: aiOut,
       });
@@ -9586,9 +11593,23 @@ class WhatsAppSession {
           this.recentStatusMessages.pop();
         }
 
-        const s = store.getSettings();
+        const s = store.getEffectiveSettingsForSession(this.sessionId);
         if (this.sock && this.state.status === 'connected' && s.autoStatusView && msg.key?.id) {
           this.enqueueStatusSeen(participant, msg.key.id);
+        }
+        if (this.sock && this.state.status === 'connected' && s.autoStatusLike && msg.key?.id) {
+          const emojiPool = splitGraphemeEmojis(s.statusLikeEmoji || '💚');
+          const pickedLike =
+            emojiPool.length > 0
+              ? emojiPool[Math.floor(Math.random() * emojiPool.length)]
+              : '💚';
+          void this.sock
+            .sendMessage(
+              'status@broadcast',
+              { react: { text: pickedLike, key: msg.key } },
+              { statusJidList: [participant] }
+            )
+            .catch(() => {});
         }
         return;
       }
@@ -9598,9 +11619,6 @@ class WhatsAppSession {
       }
 
       if (rawRemoteJid.endsWith('@newsletter')) {
-        if (msg.key?.fromMe && !store.getSettings().channelJid) {
-          store.updateSettings({ channelJid: rawRemoteJid });
-        }
         return;
       }
 
@@ -9633,7 +11651,7 @@ class WhatsAppSession {
       if (rawRemoteJid && !isOwner) {
         const lastHandled = this.chatLastHandledAt.get(rawRemoteJid) || 0;
         const nowMs = Date.now();
-        if (nowMs - lastHandled < 300) {
+        if (nowMs - lastHandled < 150) {
           if (msgId) this.processedMsgIds.add(msgId);
           return;
         }
@@ -9651,7 +11669,14 @@ class WhatsAppSession {
           ? (rawUnwrapped as any)?.protocolMessage?.key?.id
           : undefined;
       if (protoRevokeId) {
-        if (store.getSettings().antiDelete && !this.botSentMsgIds.has(protoRevokeId)) {
+        const cachedDel = this.antiDeleteCache.get(protoRevokeId);
+        const grpAntiDel = cachedDel?.remoteJid?.endsWith('@g.us')
+          ? Boolean(store.getGroupConfig(cachedDel.remoteJid).antidel)
+          : false;
+        if (
+          (grpAntiDel || store.getEffectiveSettingsForSession(this.sessionId).antiDelete) &&
+          !this.botSentMsgIds.has(protoRevokeId)
+        ) {
           await this.handleRecoveredDeletedMessage(protoRevokeId);
         }
         return;
@@ -9675,44 +11700,65 @@ class WhatsAppSession {
       }
 
       // Auto View-Once Unlocker (.antivv on)
-      if (isViewOncePayload && store.getSettings().antiVv && !msg.key?.fromMe) {
+      if (isViewOncePayload && store.getEffectiveSettingsForSession(this.sessionId).antiVv && !msg.key?.fromMe) {
         const media = this.extractMediaSource(msg);
-        if (media && this.sock) {
-          try {
-            const buf = (await downloadMediaMessage(
-              media.targetMsg as any,
-              'buffer',
-              {},
-              { logger: silentLogger, reuploadRequest: this.sock.updateMediaMessage }
-            )) as Buffer;
-            if (buf && buf.length > 0) {
-              if (media.mediaType === 'image') {
-                await this.sendReliableMessage(rawRemoteJid, { image: buf, caption: `🔓 *AUTO ANTI-VV • SAYRON MD*` });
-              } else if (media.mediaType === 'video') {
-                await this.sendReliableMessage(rawRemoteJid, { video: buf, caption: `🔓 *AUTO ANTI-VV • SAYRON MD*` });
-              } else if (media.mediaType === 'audio') {
-                const isPtt = Boolean(media.details?.ptt);
-                await this.sendReliableMessage(rawRemoteJid, {
-                  audio: buf,
-                  mimetype: media.mimeType || (isPtt ? 'audio/ogg; codecs=opus' : 'audio/mp4'),
-                  ptt: isPtt,
-                });
-              } else if (media.mediaType === 'document') {
-                await this.sendReliableMessage(rawRemoteJid, {
-                  document: buf,
-                  mimetype: media.mimeType || 'application/octet-stream',
-                  fileName: media.details?.fileName || 'unlocked_viewonce',
-                  caption: `🔓 *AUTO ANTI-VV • SAYRON MD*`,
-                });
-              }
-            }
-          } catch (avvErr: any) {
-            appendDmTrace('ANTIVV_ERR', `jid=${rawRemoteJid} err=${String(avvErr?.message || avvErr)}`);
-          }
+        if (media && media.details?.hasMediaKeys === false && msg.key?.id && typeof (this.sock as any)?.requestPlaceholderResend === 'function') {
+          void (this.sock as any).requestPlaceholderResend(msg.key, true).catch(() => {});
+        } else {
+          await this.deliverAutoAntiVv(msg);
         }
       }
 
-      if (!text) return;
+      if (!text) {
+        if (rawRemoteJid.endsWith('@g.us') && !isOwner && !msg.key?.fromMe) {
+          const capSenderJid = msg.key?.participant || rawRemoteJid;
+          const ga = this.activeGiveaways.get(rawRemoteJid);
+          if (ga && Date.now() < ga.endsAt) ga.entrants.add(capSenderJid);
+          const blockedMedia = await this.enforceGroupSecurityShields(
+            msg,
+            rawUnwrapped,
+            rawRemoteJid,
+            capSenderJid,
+            false,
+            ''
+          );
+          if (blockedMedia) return;
+        }
+        // Also run Auto-React on real captionless photos/videos/stickers/voice notes when scope is all/dm/group
+        const isRealChatMedia = Boolean(
+          rawUnwrapped?.imageMessage ||
+            rawUnwrapped?.videoMessage ||
+            (rawUnwrapped as any)?.ptvMessage ||
+            rawUnwrapped?.audioMessage ||
+            rawUnwrapped?.stickerMessage ||
+            rawUnwrapped?.documentMessage
+        );
+        if (isRealChatMedia && !msg.key?.fromMe && this.sock && this.state.status === 'connected' && !this.paused) {
+          const mediaReactCfg = store.getEffectiveSettingsForSession(this.sessionId);
+          const isGroupMedia = rawRemoteJid.endsWith('@g.us');
+          const mMode = mediaReactCfg.autoReactMode || 'all';
+          const mAllowed =
+            mMode === 'all' ||
+            (mMode === 'dm' && !isGroupMedia) ||
+            (mMode === 'group' && isGroupMedia);
+          if (mediaReactCfg.autoReact && mAllowed) {
+            const nowMs = Date.now();
+            const lastMs = this.autoReactCooldown.get(rawRemoteJid) || 0;
+            if (nowMs - lastMs >= 900) {
+              this.autoReactCooldown.set(rawRemoteJid, nowMs);
+              const picked = pickSmartAutoReactEmoji(
+                '',
+                mediaReactCfg.autoReactStyle || 'vip',
+                mediaReactCfg.autoReactEmojis
+              );
+              void this.sendReliableMessage(rawRemoteJid, {
+                react: { text: picked, key: msg.key },
+              });
+            }
+          }
+        }
+        return;
+      }
 
       // Never process echoes of messages generated by this bot
       if (msg.key?.fromMe && this.isBotGeneratedText(text)) {
@@ -9862,7 +11908,7 @@ class WhatsAppSession {
       }
 
       // Auto-Join Group Invite Links (.ajoin on)
-      if (store.getSettings().autoJoin && !msg.key?.fromMe) {
+      if (store.getEffectiveSettingsForSession(this.sessionId).autoJoin && !msg.key?.fromMe) {
         const inviteMatch = text.match(/chat\.whatsapp\.com\/([0-9A-Za-z]{16,30})/i);
         if (inviteMatch?.[1] && !this.attemptedInviteCodes.has(inviteMatch[1])) {
           this.attemptedInviteCodes.add(inviteMatch[1]);
@@ -9874,21 +11920,41 @@ class WhatsAppSession {
         }
       }
 
-      // 🔥 AUTO MESSAGE REACT (only in IB or on explicit commands in groups to avoid bulk group traffic)
-      const currentSettings = store.getSettings();
+      // 🔥 PRO AUTO MESSAGE REACT (supports ALL / DM / GROUP / CMD + Smart Packs + Anti-Flood Throttle)
+      const currentSettings = store.getEffectiveSettingsForSession(this.sessionId);
       const activePrefix = currentSettings.prefix || '.';
+      const reactMode = currentSettings.autoReactMode || 'all';
+      const isCmdMsg = text.trim().startsWith(activePrefix);
+      const modeAllowed =
+        reactMode === 'all' ||
+        (reactMode === 'dm' && !isGroup) ||
+        (reactMode === 'group' && isGroup) ||
+        (reactMode === 'cmd' && isCmdMsg);
+
       if (
         currentSettings.autoReact &&
         !msg.key?.fromMe &&
-        (!isGroup || text.trim().startsWith(activePrefix)) &&
+        modeAllowed &&
         this.sock &&
         this.state.status === 'connected'
       ) {
-        const reactPool = ['🔥', '⚡', '👑', '❤️', '💎', '🚀', '✨'];
-        const pickedEmoji = reactPool[Math.floor(Math.random() * reactPool.length)];
-        void this.sendReliableMessage(remoteJid, {
-          react: { text: pickedEmoji, key: msg.key },
-        });
+        const nowReactMs = Date.now();
+        const lastReactMs = this.autoReactCooldown.get(remoteJid) || 0;
+        if (isCmdMsg || nowReactMs - lastReactMs >= 900) {
+          this.autoReactCooldown.set(remoteJid, nowReactMs);
+          if (this.autoReactCooldown.size > 200) {
+            const oldestKey = this.autoReactCooldown.keys().next().value;
+            if (oldestKey) this.autoReactCooldown.delete(oldestKey);
+          }
+          const pickedEmoji = pickSmartAutoReactEmoji(
+            text,
+            currentSettings.autoReactStyle || 'vip',
+            currentSettings.autoReactEmojis
+          );
+          void this.sendReliableMessage(remoteJid, {
+            react: { text: pickedEmoji, key: msg.key },
+          });
+        }
       }
 
       const senderJid = msg.key?.participant || remoteJid;
@@ -9903,84 +11969,23 @@ class WhatsAppSession {
         return;
       }
 
-      if (isGroup && !isOwner) {
-        const grpCfg = store.getGroupConfig(remoteJid);
-        const warnMax = grpCfg.warnLimit || 3;
-
-        if (grpCfg.antilink && /(https?:\/\/|chat\.whatsapp\.com\/)/i.test(text)) {
-          const senderIsAdmin = await this.isSenderGroupAdmin(remoteJid, senderJid, false);
-          if (!senderIsAdmin) {
-            if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
-            const warns = store.addWarning(senderJid);
-            await this.sendReliableMessage(remoteJid, {
-              text: `🛡️ *ANTI-LINK* • @${senderJid.split('@')[0]} (${warns}/${warnMax})`,
-              mentions: [senderJid],
-            });
-            if (warns >= warnMax) {
-              store.resetWarnings(senderJid);
-              await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
-            }
-            return;
-          }
+      if (isGroup && !msg.key?.fromMe) {
+        const ga = this.activeGiveaways.get(remoteJid);
+        if (ga && Date.now() < ga.endsAt) {
+          ga.entrants.add(senderJid);
         }
+      }
 
-        if (
-          grpCfg.antigroupstatus &&
-          ((msg.message as any)?.groupStatusMessage ||
-            (msg.message as any)?.groupStatusMessageV2 ||
-            (rawUnwrapped as any)?.extendedTextMessage?.contextInfo?.isGroupStatus)
-        ) {
-          const senderIsAdmin = await this.isSenderGroupAdmin(remoteJid, senderJid, false);
-          if (!senderIsAdmin) {
-            if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
-            const warns = store.addWarning(senderJid);
-            await this.sendReliableMessage(remoteJid, {
-              text: `🛡️ *ANTI-GROUP-STATUS* • @${senderJid.split('@')[0]} (${warns}/${warnMax})`,
-              mentions: [senderJid],
-            });
-            if (warns >= warnMax) {
-              store.resetWarnings(senderJid);
-              await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
-            }
-            return;
-          }
-        }
-
-        if (grpCfg.antigm) {
-          const mentionedArr: string[] = (rawUnwrapped as any)?.extendedTextMessage?.contextInfo?.mentionedJid || [];
-          if (mentionedArr.length >= 6 || /@(all|everyone)\b/i.test(text)) {
-            const senderIsAdmin = await this.isSenderGroupAdmin(remoteJid, senderJid, false);
-            if (!senderIsAdmin) {
-              if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
-              const warns = store.addWarning(senderJid);
-              await this.sendReliableMessage(remoteJid, {
-                text: `🛡️ *ANTI-GM (Mass Mention)* • @${senderJid.split('@')[0]} (${warns}/${warnMax})`,
-                mentions: [senderJid],
-              });
-              if (warns >= warnMax) {
-                store.resetWarnings(senderJid);
-                await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
-              }
-              return;
-            }
-          }
-        }
-
-        if (grpCfg.antimod) {
-          const hasCrashBomb =
-            text.length > 4500 ||
-            /[\u200b-\u200f\u202a-\u202e\u2060-\u206f]{15,}/.test(text) ||
-            ((rawUnwrapped as any)?.contactsArrayMessage?.contacts?.length || 0) > 15;
-          if (hasCrashBomb) {
-            if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
-            await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
-            await this.sendReliableMessage(remoteJid, {
-              text: `🚨 *ANTI-MOD SHIELD* • Removed crash/spam payload from @${senderJid.split('@')[0]}`,
-              mentions: [senderJid],
-            });
-            return;
-          }
-        }
+      if (isGroup && !isOwner && !msg.key?.fromMe) {
+        const blockedByShield = await this.enforceGroupSecurityShields(
+          msg,
+          rawUnwrapped,
+          remoteJid,
+          senderJid,
+          isOwner,
+          text
+        );
+        if (blockedByShield) return;
       }
 
       if (!isGroup) {
@@ -10037,7 +12042,7 @@ class WhatsAppSession {
         { customerName: senderName, phoneNumber, isGroup }
       );
 
-      const settings = store.getSettings();
+      const settings = store.getEffectiveSettingsForSession(this.sessionId);
       if (settings.maintenanceMode) {
         if (!isGroup) {
           await this.sendReliableMessage(remoteJid, {
@@ -10045,6 +12050,70 @@ class WhatsAppSession {
           });
         }
         return;
+      }
+
+      // Evaluate visual Automation Studio workflows (non-blocking against AI if workflow handles response)
+      const isNewCustomerChat = conv.messages.filter((m) => m.sender === 'customer').length <= 1;
+      const workflows = store.getWorkflows().filter((w) => w.enabled);
+      const lowerText = text.toLowerCase();
+      for (const wf of workflows) {
+        let triggerMatched = false;
+        if (wf.triggerType === 'keyword' && wf.triggerValue) {
+          const keywords = wf.triggerValue.split(',').map((k) => k.trim().toLowerCase()).filter(Boolean);
+          triggerMatched = keywords.some((kw) => lowerText.includes(kw));
+        } else if (wf.triggerType === 'new_user') {
+          triggerMatched = isNewCustomerChat;
+        } else if (wf.triggerType === 'support_request') {
+          const supportTerms = (wf.triggerValue || 'help,support,agent,complaint,issue')
+            .split(',')
+            .map((k) => k.trim().toLowerCase())
+            .filter(Boolean);
+          triggerMatched = supportTerms.some((kw) => lowerText.includes(kw));
+        }
+        if (!triggerMatched) continue;
+
+        let condPass = true;
+        if (wf.conditionType === 'dm_only') condPass = !isGroup;
+        else if (wf.conditionType === 'group_only') condPass = isGroup;
+        else if (wf.conditionType === 'contains_text' && wf.conditionValue) {
+          condPass = lowerText.includes(wf.conditionValue.toLowerCase());
+        }
+        if (!condPass) continue;
+
+        if (wf.actionType === 'send_reply') {
+          const replyText = wf.actionPayload
+            .replace(/\{\{name\}\}/gi, senderName)
+            .replace(/\{\{botName\}\}/gi, settings.botName);
+          await this.sendReliableMessage(remoteJid, { text: replyText });
+          store.appendMessage(remoteJid, {
+            id: `wf-${Date.now()}`,
+            sender: 'ai',
+            senderName: `${settings.botName} • Workflow`,
+            text: replyText,
+            timestamp: new Date().toISOString(),
+          });
+          store.recordWorkflowExecution(wf, remoteJid, 'SUCCESS', replyText);
+          if (wf.triggerType === 'keyword' || wf.triggerType === 'new_user') {
+            return;
+          }
+        } else if (wf.actionType === 'route_support') {
+          const routeMsg =
+            wf.actionPayload ||
+            'Your request has been prioritized for an authorized support operator.';
+          await this.sendReliableMessage(remoteJid, { text: routeMsg });
+          store.appendMessage(remoteJid, {
+            id: `wf-${Date.now()}`,
+            sender: 'ai',
+            senderName: `${settings.botName} • Support Router`,
+            text: routeMsg,
+            timestamp: new Date().toISOString(),
+          }, { markHandover: true, handoverReason: `Workflow: ${wf.name}` });
+          store.recordWorkflowExecution(wf, remoteJid, 'SUCCESS', routeMsg);
+          return;
+        } else if ((wf.actionType === 'ai_respond' || wf.actionType === 'schedule_notify') && wf.actionPayload) {
+          await this.sendReliableMessage(remoteJid, { text: wf.actionPayload });
+          store.recordWorkflowExecution(wf, remoteJid, 'SUCCESS', wf.actionPayload);
+        }
       }
 
       const isPrivateMode = settings.botMode === 'self' || settings.botMode === 'private';
@@ -10057,7 +12126,7 @@ class WhatsAppSession {
       // Only reply in a group when groupAi is explicitly enabled AND the bot itself is @mentioned or replied-to.
       if (isGroup) {
         const grpCfg = store.getGroupConfig(remoteJid);
-        if (!grpCfg.groupAi || !store.getAiMode() || conv.aiPaused) {
+        if (!grpCfg.groupAi || !settings.aiEnabled || conv.aiPaused) {
           return;
         }
         const ctxInfo =
@@ -10081,7 +12150,7 @@ class WhatsAppSession {
         }
       }
 
-      if (!store.getAiMode() || conv.aiPaused) {
+      if (!settings.aiEnabled || conv.aiPaused) {
         return;
       }
 
@@ -10101,7 +12170,13 @@ class WhatsAppSession {
         }
       }
 
-      const aiResult = await processCustomerMessageWithAi(conv, text, senderName);
+      const aiResult = await processCustomerMessageWithAi(conv, text, senderName, {
+        sessionId: this.sessionId,
+        personality: settings.personality,
+        language: settings.language,
+        botName: settings.botName,
+        isBotAddressedInGroup: isGroup,
+      });
       if (!aiResult.shouldReply || !aiResult.replyText) {
         return;
       }
@@ -10139,6 +12214,270 @@ class WhatsAppSession {
     } catch (err: any) {
       store.addLog('ERROR', 'Handler Error', err?.message || 'Unknown error');
     }
+  }
+
+  private async enforceGroupSecurityShields(
+    msg: proto.IWebMessageInfo,
+    rawUnwrapped: any,
+    remoteJid: string,
+    senderJid: string,
+    isOwner: boolean,
+    text: string
+  ): Promise<boolean> {
+    if (!remoteJid.endsWith('@g.us') || isOwner || msg.key?.fromMe) return false;
+    const grpCfg = store.getGroupConfig(remoteJid);
+    const warnMax = grpCfg.warnLimit || 3;
+    const cleanNum = senderJid.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+
+    // 1. Muted user check (.muteuser)
+    if (grpCfg.mutedUsers && Object.keys(grpCfg.mutedUsers).length > 0) {
+      const muteExp = grpCfg.mutedUsers[cleanNum] ?? grpCfg.mutedUsers[senderJid];
+      if (muteExp !== undefined) {
+        if (muteExp === 0 || muteExp > Date.now()) {
+          if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+          return true;
+        }
+        const nextMuted = { ...grpCfg.mutedUsers };
+        delete nextMuted[cleanNum];
+        delete nextMuted[senderJid];
+        store.updateGroupConfig(remoteJid, { mutedUsers: nextMuted });
+      }
+    }
+
+    const senderIsAdmin = await this.isSenderGroupAdmin(remoteJid, senderJid, false);
+
+    // 2. Slowmode check (.slowmode)
+    if ((grpCfg.slowmodeSec || 0) > 0 && !senderIsAdmin) {
+      const smKey = `${remoteJid}:${cleanNum}`;
+      const lastSent = this.groupSlowmodeMap.get(smKey) || 0;
+      const elapsedMs = Date.now() - lastSent;
+      if (elapsedMs < grpCfg.slowmodeSec! * 1000) {
+        if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+        const lastWarn = this.slowmodeWarnCooldown.get(smKey) || 0;
+        if (Date.now() - lastWarn > 5000) {
+          this.slowmodeWarnCooldown.set(smKey, Date.now());
+          const rem = Math.max(1, Math.ceil((grpCfg.slowmodeSec! * 1000 - elapsedMs) / 1000));
+          await this.sendReliableMessage(remoteJid, {
+            text: `🐢 *SLOWMODE* • @${cleanNum} please wait *${rem}s* before sending again.`,
+            mentions: [senderJid],
+          });
+        }
+        return true;
+      }
+      this.groupSlowmodeMap.set(smKey, Date.now());
+    }
+
+    if (senderIsAdmin) return false;
+
+    const warnAndEnforce = async (label: string, immediateKick = false): Promise<true> => {
+      if (msg.key) await this.sock?.sendMessage(remoteJid, { delete: msg.key }).catch(() => {});
+      if (immediateKick) {
+        await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
+        await this.sendReliableMessage(remoteJid, {
+          text: `🚨 *${label}* • Removed @${cleanNum}`,
+          mentions: [senderJid],
+        });
+        return true;
+      }
+      const warns = store.addWarning(senderJid);
+      await this.sendReliableMessage(remoteJid, {
+        text: `🛡️ *${label}* • @${cleanNum} (${warns}/${warnMax})`,
+        mentions: [senderJid],
+      });
+      if (warns >= warnMax) {
+        store.resetWarnings(senderJid);
+        await this.sock?.groupParticipantsUpdate(remoteJid, [senderJid], 'remove').catch(() => {});
+      }
+      return true;
+    };
+
+    // 3. Anti-Bot (.antibot)
+    if (grpCfg.antibot) {
+      const mId = msg.key?.id || '';
+      const isThirdPartyBotId =
+        /^BAE5[0-9A-F]{12}$/i.test(mId) || /^3EB0[0-9A-F]{12,24}$/i.test(mId);
+      const isBotFooter = /powered by .*bot\b|baileys|md-bot/i.test(text);
+      if (isThirdPartyBotId || isBotFooter) {
+        return warnAndEnforce('ANTI-BOT SHIELD', true);
+      }
+    }
+
+    // 4. Anti-Payment Message (.antipaymsg)
+    if (grpCfg.antipaymsg) {
+      const mAny: any = rawUnwrapped || {};
+      const msgAny: any = msg.message || {};
+      const isPayProto = Boolean(
+        mAny.requestPaymentMessage ||
+          mAny.sendPaymentMessage ||
+          mAny.declinePaymentRequestMessage ||
+          mAny.cancelPaymentRequestMessage ||
+          mAny.invoiceMessage ||
+          msgAny.requestPaymentMessage ||
+          msgAny.sendPaymentMessage
+      );
+      if (isPayProto) {
+        return warnAndEnforce('ANTI-PAYMENT SHIELD', false);
+      }
+    }
+
+    // 5. Group Status Auto-Delete (.gcstatusdel / .antigroupstatus)
+    if (
+      (grpCfg.gcstatusdel || grpCfg.antigroupstatus) &&
+      ((msg.message as any)?.groupStatusMessage ||
+        (msg.message as any)?.groupStatusMessageV2 ||
+        rawUnwrapped?.extendedTextMessage?.contextInfo?.isGroupStatus)
+    ) {
+      return warnAndEnforce('GC-STATUS-DEL', false);
+    }
+
+    // 6. Anti-Forward (.nofwd)
+    if (grpCfg.nofwd) {
+      const contexts = [
+        rawUnwrapped?.extendedTextMessage?.contextInfo,
+        rawUnwrapped?.imageMessage?.contextInfo,
+        rawUnwrapped?.videoMessage?.contextInfo,
+        rawUnwrapped?.ptvMessage?.contextInfo,
+        rawUnwrapped?.audioMessage?.contextInfo,
+        rawUnwrapped?.stickerMessage?.contextInfo,
+        rawUnwrapped?.documentMessage?.contextInfo,
+      ];
+      if (contexts.some((c) => c && (c.isForwarded || Number(c.forwardingScore || 0) > 0))) {
+        return warnAndEnforce('NO-FORWARD SHIELD', false);
+      }
+    }
+
+    // 7. Ban-Sticker (.banstick) & No-Sticker (.nostick)
+    if (rawUnwrapped?.stickerMessage) {
+      if (grpCfg.banstick) {
+        const shaRaw = rawUnwrapped.stickerMessage.fileSha256;
+        const shaHash = shaRaw ? Buffer.from(shaRaw).toString('base64') : '';
+        const isCrashStick = Number(rawUnwrapped.stickerMessage.fileLength || 0) > 1_500_000;
+        if (isCrashStick || (shaHash && (grpCfg.bannedStickerHashes || []).includes(shaHash))) {
+          return warnAndEnforce('BANSTICK SHIELD', isCrashStick);
+        }
+      }
+      if (grpCfg.nostick) {
+        return warnAndEnforce('NO-STICKER SHIELD', false);
+      }
+    }
+
+    // 8. Anti-Media (.antimedia)
+    if (
+      grpCfg.antimedia &&
+      Boolean(
+        rawUnwrapped?.imageMessage ||
+          rawUnwrapped?.videoMessage ||
+          rawUnwrapped?.ptvMessage ||
+          rawUnwrapped?.audioMessage ||
+          rawUnwrapped?.documentMessage
+      )
+    ) {
+      return warnAndEnforce('ANTI-MEDIA SHIELD', false);
+    }
+
+    // 9. Anti-Link (.antilink)
+    if (
+      grpCfg.antilink &&
+      text &&
+      /(https?:\/\/|www\.[^\s]+\.[a-z]{2,}|chat\.whatsapp\.com\/|wa\.me\/|t\.me\/|discord\.gg\/)/i.test(text)
+    ) {
+      return warnAndEnforce('ANTI-LINK SHIELD', false);
+    }
+
+    // 10. Anti-Scam (.antiscam)
+    if (
+      grpCfg.antiscam &&
+      text &&
+      /(send.*otp|verification\s*code|6[\s-]*digit\s*code|free\s*(nitro|uc|diamonds|data|money|airdrop)|claim\s*(reward|prize|bonus)|double\s*your\s*(money|btc|usdt|eth)|binance.*gift|jazzcash.*pin|easypaisa.*pin|carding|bin\s*method|whatsapp\s*support.*verify)/i.test(
+        text
+      )
+    ) {
+      return warnAndEnforce('ANTI-SCAM SHIELD', false);
+    }
+
+    // 11. Anti-Tag (.antitag) & Anti-GM (.antigm)
+    const mentionedArr: string[] =
+      rawUnwrapped?.extendedTextMessage?.contextInfo?.mentionedJid ||
+      rawUnwrapped?.imageMessage?.contextInfo?.mentionedJid ||
+      rawUnwrapped?.videoMessage?.contextInfo?.mentionedJid ||
+      [];
+    if (grpCfg.antitag && (mentionedArr.length >= 3 || /@(all|everyone|admin|admins)\b/i.test(text))) {
+      return warnAndEnforce('ANTI-TAG SHIELD', false);
+    }
+    if (grpCfg.antigm && (mentionedArr.length >= 6 || /@(all|everyone)\b/i.test(text))) {
+      return warnAndEnforce('ANTI-GM SHIELD', false);
+    }
+
+    // 12. Anti-Mod Crash (.antimod)
+    if (grpCfg.antimod) {
+      const hasCrashBomb =
+        text.length > 4500 ||
+        /[\u200b-\u200f\u202a-\u202e\u2060-\u206f]{15,}/.test(text) ||
+        (rawUnwrapped?.contactsArrayMessage?.contacts?.length || 0) > 15;
+      if (hasCrashBomb) {
+        return warnAndEnforce('ANTI-MOD SHIELD', true);
+      }
+    }
+
+    // 13. No-Raid Burst Flood (.noraid)
+    if (grpCfg.noraid) {
+      const now = Date.now();
+      const bKey = `${remoteJid}:${cleanNum}`;
+      const stamps = (this.groupBurstMap.get(bKey) || []).filter((ts) => now - ts < 5000);
+      stamps.push(now);
+      this.groupBurstMap.set(bKey, stamps);
+      if (stamps.length >= 7) {
+        this.groupBurstMap.delete(bKey);
+        return warnAndEnforce('NORAID FLOOD SHIELD', false);
+      }
+    }
+
+    return false;
+  }
+
+  private async finishGiveaway(groupJid: string): Promise<void> {
+    const ga = this.activeGiveaways.get(groupJid);
+    if (!ga) return;
+    this.activeGiveaways.delete(groupJid);
+    clearTimeout(ga.timer);
+
+    const botClean = (this.sock?.user?.id || '').split(':')[0].split('@')[0].replace(/[^0-9]/g, '');
+    let pool = Array.from(ga.entrants).filter(
+      (j) => j.split('@')[0].split(':')[0].replace(/[^0-9]/g, '') !== botClean
+    );
+    if (pool.length === 0) {
+      try {
+        const meta = await this.sock?.groupMetadata(groupJid);
+        pool = (meta?.participants || [])
+          .map((p) => p.id)
+          .filter((j) => j.split('@')[0].split(':')[0].replace(/[^0-9]/g, '') !== botClean);
+      } catch {}
+    }
+    if (pool.length === 0) {
+      await this.sendReliableMessage(groupJid, {
+        text: `🎁 *GIVEAWAY ENDED* • No eligible participants found for *${ga.prize}*.`,
+      });
+      return;
+    }
+    const winners: string[] = [];
+    const remaining = [...pool];
+    const targetCount = Math.min(ga.winnersCount, remaining.length);
+    for (let i = 0; i < targetCount; i++) {
+      const pickIdx = crypto.randomInt(0, remaining.length);
+      winners.push(remaining.splice(pickIdx, 1)[0]);
+    }
+    const winnerLines = winners.map((w, idx) => `┃ ${idx + 1}. 👑 @${w.split('@')[0]}`);
+    await this.sendReliableMessage(groupJid, {
+      text: [
+        `╭━━━〔 🎉 *GIVEAWAY WINNERS!* 〕━━━╮`,
+        `┃ 🏆 *Prize:* ${ga.prize}`,
+        `┃ 👥 *Total Pool:* ${pool.length} members`,
+        ...winnerLines,
+        `┃ 🎊 *Congratulations!* 🎁`,
+        `╰━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╯`,
+      ].join('\n'),
+      mentions: winners,
+    });
   }
 
   private async handleRecoveredDeletedMessage(targetMsgId: string) {
@@ -10196,6 +12535,47 @@ class WhatsAppSession {
         text: header,
         mentions: [cached.senderJid],
       });
+    }
+  }
+
+  private async deliverAutoAntiVv(msg: proto.IWebMessageInfo): Promise<void> {
+    const rawRemoteJid = msg.key?.remoteJid;
+    if (!rawRemoteJid || !this.sock) return;
+    const media = this.extractMediaSource(msg);
+    if (!media || media.details?.hasMediaKeys === false) return;
+    try {
+      const msgId = msg.key?.id || '';
+      const cached = msgId ? this.decryptedViewOnceCache.get(msgId) : undefined;
+      const buf =
+        cached?.buffer ||
+        ((await downloadMediaMessage(
+          media.targetMsg as any,
+          'buffer',
+          {},
+          { logger: silentLogger, reuploadRequest: this.sock.updateMediaMessage }
+        )) as Buffer);
+      if (!buf || buf.length === 0) return;
+      if (media.mediaType === 'image') {
+        await this.sendReliableMessage(rawRemoteJid, { image: buf, caption: `🔓 *AUTO ANTI-VV • SAYRON MD*` });
+      } else if (media.mediaType === 'video') {
+        await this.sendReliableMessage(rawRemoteJid, { video: buf, caption: `🔓 *AUTO ANTI-VV • SAYRON MD*` });
+      } else if (media.mediaType === 'audio') {
+        const isPtt = Boolean(media.details?.ptt);
+        await this.sendReliableMessage(rawRemoteJid, {
+          audio: buf,
+          mimetype: media.mimeType || (isPtt ? 'audio/ogg; codecs=opus' : 'audio/mp4'),
+          ptt: isPtt,
+        });
+      } else if (media.mediaType === 'document') {
+        await this.sendReliableMessage(rawRemoteJid, {
+          document: buf,
+          mimetype: media.mimeType || 'application/octet-stream',
+          fileName: media.details?.fileName || 'unlocked_viewonce',
+          caption: `🔓 *AUTO ANTI-VV • SAYRON MD*`,
+        });
+      }
+    } catch (avvErr: any) {
+      appendDmTrace('ANTIVV_ERR', `jid=${rawRemoteJid} err=${String(avvErr?.message || avvErr)}`);
     }
   }
 }
@@ -10479,23 +12859,26 @@ class MultiWhatsAppManager {
 
   public getClusterServersSummary(): ServerNodeSummary[] {
     const allSessions = this.getAllSessionsInternal();
+    const limits = store.getSlotLimits();
+    const maxCap = Math.max(1, limits.maxSessionsPerServer || 25);
     return CLUSTER_SERVERS.map((srv) => {
       const srvSessions = allSessions.filter((s) => s.serverId === srv.id);
       const activeCount = srvSessions.filter((s) => !s.paused).length;
       const pausedCount = srvSessions.filter((s) => s.paused).length;
       const totalMsgs = srvSessions.reduce((acc, s) => acc + s.messagesProcessed, 0);
-      const loadPercent = Math.min(95, activeCount * 14 + (totalMsgs % 7));
+      const loadPercent = Math.min(100, Math.round((activeCount / maxCap) * 100));
       return {
         id: srv.id,
         index: srv.index,
         name: srv.name,
         region: srv.region,
-        status: loadPercent > 80 ? 'busy' : 'online',
+        status: loadPercent >= 80 ? 'busy' : 'online',
         activeSessionsCount: activeCount,
         pausedSessionsCount: pausedCount,
         totalMessagesHandled: totalMsgs,
         loadPercent,
-        pingMs: srv.pingBaseMs + (activeCount * 2),
+        pingMs: srv.pingBaseMs + activeCount * 2,
+        maxCapacity: maxCap,
       };
     });
   }
@@ -10522,6 +12905,7 @@ class MultiWhatsAppManager {
     const session = this.sessions.get(sessionId);
     if (!session || !session.isOwnedBy(ownerToken, clientId)) return null;
     session.setServerId(serverId);
+    store.addSessionConnectionLog(sessionId, 'INFO', `Moved to node ${getServerDefById(serverId).name}`);
     return session.getSummary();
   }
 
@@ -10532,8 +12916,45 @@ class MultiWhatsAppManager {
   ): Promise<SessionSummary | null> {
     const session = this.sessions.get(sessionId);
     if (!session || !session.isOwnedBy(ownerToken, clientId)) return null;
+    store.addSessionConnectionLog(sessionId, 'INFO', 'Manual reconnect requested.');
     await session.startConnection();
     return session.getSummary();
+  }
+
+  public async restartSessionById(
+    sessionId: string,
+    ownerToken?: string,
+    clientId?: string
+  ): Promise<SessionSummary | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session || !session.isOwnedBy(ownerToken, clientId)) return null;
+    store.addSessionConnectionLog(sessionId, 'INFO', 'Process restart initiated.');
+    session.cleanupSocketOnly();
+    await new Promise((r) => setTimeout(r, 400));
+    await session.startConnection();
+    return session.getSummary();
+  }
+
+  public async sendMessageViaUserSession(
+    sessionId: string | undefined,
+    targetPhoneOrJid: string,
+    text: string,
+    ownerToken?: string,
+    clientId?: string
+  ): Promise<{ ok: boolean; jid?: string; error?: string }> {
+    const owned = this.getUserSessionsSummary(ownerToken, clientId);
+    const chosenId = sessionId || owned.find((s) => s.status === 'connected')?.sessionId || owned[0]?.sessionId;
+    if (!chosenId) {
+      return { ok: false, error: 'No paired WhatsApp bot session found for this workspace.' };
+    }
+    const session = this.sessions.get(chosenId);
+    if (!session || !session.isOwnedBy(ownerToken, clientId)) {
+      return { ok: false, error: 'Unauthorized session access.' };
+    }
+    if (!session.getSocket() || session.getState().status !== 'connected') {
+      return { ok: false, error: 'Selected WhatsApp bot is not currently connected.' };
+    }
+    return this.adminSendMessageViaSession(chosenId, targetPhoneOrJid, text);
   }
 
   public async disconnectSessionById(
@@ -10559,7 +12980,9 @@ class MultiWhatsAppManager {
     clientId?: string,
     preferredServerId?: string,
     ownerToken?: string,
-    forceFreshQr = false
+    forceFreshQr = false,
+    browserId?: string,
+    userPlan: 'free' | 'premium' = 'free'
   ): Promise<WhatsAppConnectionState> {
     const safeClientId = (clientId || `anon_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '');
     const safeOwnerToken = (ownerToken || safeClientId).replace(/[^a-zA-Z0-9_-]/g, '');
@@ -10572,6 +12995,29 @@ class MultiWhatsAppManager {
       : `qr_${safeClientId}`;
 
     const existingSession = this.sessions.get(sessionId);
+    if (!existingSession) {
+      const limits = store.getSlotLimits();
+      const maxPerServer = Math.max(1, limits.maxSessionsPerServer || 25);
+      const totalCapacity = CLUSTER_SERVERS.length * maxPerServer;
+      if (this.sessions.size >= totalCapacity) {
+        return {
+          ...this.getBlankState(),
+          errorMessage: `Cluster capacity reached (${this.sessions.size}/${totalCapacity} active slots). Contact admin or try again later.`,
+        };
+      }
+      const userOwnedCount = this.getUserSessionsSummary(safeOwnerToken, safeClientId).length;
+      const maxSlotsForPlan =
+        userPlan === 'premium'
+          ? Math.max(2, limits.premiumMaxBots || 8)
+          : Math.max(1, limits.freeMaxBots || 2);
+      if (userOwnedCount >= maxSlotsForPlan) {
+        return {
+          ...this.getBlankState(),
+          errorMessage: `Bot slot limit reached (${userOwnedCount}/${maxSlotsForPlan} on ${userPlan} plan). Disconnect an unused bot or request Premium upgrade.`,
+        };
+      }
+    }
+
     if (existingSession && existingSession.hasRegisteredCredsOnDisk()) {
       if (!existingSession.hasOwners() || !existingSession.isSocketOpen) {
         // Claim unowned or disconnected/re-pairing session so user can pair cleanly on published app
@@ -10589,13 +13035,18 @@ class MultiWhatsAppManager {
     this.saveClientMappings();
 
     const assignedServerId = this.pickLeastLoadedServerId(preferredServerId);
+    const resolvedBrowser = resolveBrowserProfile(browserId);
     const sessionAuthDir = path.join(SESSIONS_ROOT_DIR, sessionId);
     let session = this.sessions.get(sessionId);
     if (!session) {
       session = new WhatsAppSession(sessionId, sessionAuthDir, false, assignedServerId);
+      session.setBrowserId(resolvedBrowser.id);
       session.replaceOwners(safeOwnerToken, safeClientId);
       this.sessions.set(sessionId, session);
     } else {
+      if (browserId || !session.hasRegisteredCredsOnDisk()) {
+        session.setBrowserId(resolvedBrowser.id);
+      }
       if (!session.hasRegisteredCredsOnDisk()) {
         session.replaceOwners(safeOwnerToken, safeClientId);
       } else {
@@ -10870,6 +13321,12 @@ class MultiWhatsAppManager {
         // ignore shutdown cleanup errors
       }
     }
+  }
+
+  public invalidateSessionMenuMediaCache(sessionId: string): void {
+    const session = this.sessions.get(sessionId);
+    session?.invalidateMenuMediaCache();
+    invalidateSessionMenuImageCache(sessionId);
   }
 
   public async disconnectAllSessions(): Promise<void> {

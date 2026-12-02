@@ -1,11 +1,35 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  :root {
+    --sayron-bg: #f6f2f5;
+    --sayron-surface: rgba(255, 252, 254, 0.9);
+    --sayron-surface-elevated: rgba(255, 255, 255, 0.96);
+    --sayron-text: #160912;
+    --sayron-muted: #5c4654;
+    --sayron-border: rgba(205, 19, 44, 0.38);
+  }
+
+  .dark {
+    --sayron-bg: #040104;
+    --sayron-surface: rgba(13, 4, 9, 0.88);
+    --sayron-surface-elevated: rgba(21, 5, 12, 0.95);
+    --sayron-text: #f8f5fa;
+    --sayron-muted: #b6a6bd;
+    --sayron-border: rgba(239, 29, 52, 0.56);
+  }
+
+  html {
+    scroll-behavior: smooth;
+  }
+
   body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-    background-color: #030712;
-    color: #f8fafc;
+    background-color: var(--sayron-bg);
+    color: var(--sayron-text);
     overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
@@ -17,43 +41,415 @@
   font-family: 'JetBrains Mono', monospace;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   SAYRON MD CHAMFERED CYBER GEOMETRY & METALLIC FINISHES
+   ============================================================================ */
+
+.clip-cyber-btn {
+  clip-path: polygon(16px 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 16px 100%, 0 50%);
+}
+
+.clip-cyber-card {
+  clip-path: polygon(
+    14px 0,
+    calc(100% - 14px) 0,
+    100% 14px,
+    100% calc(100% - 14px),
+    calc(100% - 14px) 100%,
+    14px 100%,
+    0 calc(100% - 14px),
+    0 14px
+  );
+}
+
+.clip-cyber-tile {
+  clip-path: polygon(
+    9px 0,
+    calc(100% - 9px) 0,
+    100% 9px,
+    100% calc(100% - 9px),
+    calc(100% - 9px) 100%,
+    9px 100%,
+    0 calc(100% - 9px),
+    0 9px
+  );
+}
+
+/* Metallic Silver Typography Gradient */
+.text-metallic-silver {
+  background: linear-gradient(180deg, #ffffff 0%, #e5e7eb 42%, #9ca3af 55%, #f3f4f6 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 10px rgba(255, 255, 255, 0.14));
+}
+
+:root:not(.dark) .text-metallic-silver {
+  background: linear-gradient(180deg, #1e1019 0%, #3b1d2f 48%, #160912 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 4px rgba(239, 29, 52, 0.12));
+}
+
+.text-crimson-neon {
+  background: linear-gradient(180deg, #ff5d79 0%, #ef1d34 55%, #a1091f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 12px rgba(239, 29, 52, 0.55));
+}
+
+/* ============================================================================
+   CHAMFERED NEON BORDER & 3D LAYERED GLASS PANELS
+   ============================================================================ */
+
+.cyber-panel {
+  position: relative;
+  border: 1px solid rgba(239, 29, 52, 0.62);
+  background:
+    linear-gradient(145deg, rgba(16, 4, 9, 0.72) 0%, rgba(7, 2, 5, 0.78) 55%, rgba(22, 4, 10, 0.72) 100%);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.68),
+    0 0 22px rgba(239, 29, 52, 0.2),
+    inset 0 1px 0 rgba(255, 190, 205, 0.2),
+    inset 0 -1px 0 rgba(239, 29, 52, 0.28);
+}
+
+:root:not(.dark) .cyber-panel {
+  border: 1px solid rgba(205, 19, 44, 0.42);
+  background:
+    linear-gradient(145deg, rgba(255, 252, 254, 0.95) 0%, rgba(248, 240, 245, 0.96) 60%, rgba(255, 246, 249, 0.95) 100%);
+  box-shadow:
+    0 12px 28px rgba(80, 12, 28, 0.08),
+    0 0 14px rgba(239, 29, 52, 0.08),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.cyber-panel-beam {
+  position: relative;
+  overflow: hidden;
+}
+
+/* Traveling Neon Border Energy Streak (GPU transform only) */
+.cyber-panel-beam::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    transparent 35%,
+    rgba(255, 70, 95, 0.85) 50%,
+    rgba(255, 255, 255, 0.65) 52%,
+    transparent 68%,
+    transparent 100%
+  );
+  background-size: 220% 100%;
+  opacity: 0.42;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  -webkit-mask-composite: xor;
+  padding: 1.5px;
+  border-radius: inherit;
+  animation: neonPerimeterTravel 4.8s linear infinite;
+}
+
+/* Specular Light Reflection Across Metallic Panel Surfaces */
+.cyber-sheen-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+}
+
+.cyber-sheen-layer::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  left: -60%;
+  width: 45%;
+  height: 160%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.04) 45%,
+    rgba(255, 115, 138, 0.09) 50%,
+    rgba(255, 255, 255, 0.04) 55%,
+    transparent 100%
+  );
+  transform: translate3d(0, 0, 0) skewX(-18deg);
+  animation: surfaceSweep 7.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+/* Massive CTA Neon Button */
+.sayron-btn-primary {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #ff2f52 0%, #ef1d34 48%, #a60a22 100%);
+  box-shadow:
+    0 0 28px rgba(239, 29, 52, 0.52),
+    0 8px 22px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -2px 0 rgba(95, 0, 16, 0.7);
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), filter 160ms ease, box-shadow 160ms ease;
+}
+
+.sayron-btn-primary::after {
+  content: '';
+  position: absolute;
+  top: -20%;
+  left: -50%;
+  width: 38%;
+  height: 140%;
+  background: linear-gradient(
+    100deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 38%,
+    rgba(255, 255, 255, 0.35) 50%,
+    rgba(255, 255, 255, 0.08) 62%,
+    transparent 100%
+  );
+  transform: translate3d(-100%, 0, 0) skewX(-20deg);
+  animation: ctaStreak 3.4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.sayron-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 38px rgba(239, 29, 52, 0.72),
+    0 10px 26px rgba(0, 0, 0, 0.75),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.sayron-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Preserved Utility Classes for Secondary Pages */
+.sayron-cyber-frame {
+  background: linear-gradient(160deg, rgba(20, 6, 11, 0.92) 0%, rgba(9, 3, 7, 0.95) 60%, rgba(24, 5, 13, 0.92) 100%);
+  border: 1px solid rgba(239, 29, 52, 0.5);
+  box-shadow:
+    0 0 24px rgba(239, 29, 52, 0.14),
+    inset 0 1px 0 rgba(255, 120, 150, 0.14);
+}
+
+.sayron-cyber-card {
+  background: linear-gradient(160deg, rgba(19, 5, 10, 0.9) 0%, rgba(8, 3, 7, 0.95) 100%);
+  border: 1px solid rgba(239, 29, 52, 0.42);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.65),
+    0 0 14px rgba(239, 29, 52, 0.1);
+}
+
+.sayron-glass {
+  background: rgba(13, 5, 10, 0.86);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(239, 29, 52, 0.4);
+}
+
+.crimson-metal-card {
+  background: linear-gradient(155deg, rgba(22, 6, 11, 0.94) 0%, rgba(10, 4, 8, 0.96) 55%, rgba(28, 6, 14, 0.94) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 130, 160, 0.14), 0 10px 28px rgba(0, 0, 0, 0.65);
+}
+
+/* ============================================================================
+   GPU-COMPOSITED KEYFRAMES (SMOOTH ON ANDROID & DESKTOP)
+   ============================================================================ */
+
 @keyframes floatSlow {
   0%, 100% {
-    transform: translateY(0px) scale(1);
+    transform: translate3d(0, 0, 0);
   }
   50% {
-    transform: translateY(-8px) scale(1.02);
+    transform: translate3d(0, -4px, 0);
   }
 }
 
-@keyframes cyberPulse {
-  0%, 100% {
-    opacity: 0.35;
-    filter: drop-shadow(0 0 15px rgba(239, 68, 68, 0.45));
-  }
-  50% {
-    opacity: 0.85;
-    filter: drop-shadow(0 0 35px rgba(16, 185, 129, 0.65));
-  }
-}
-
-@keyframes scanlineAnim {
+@keyframes neonPerimeterTravel {
   0% {
-    transform: translateY(-100%);
+    background-position: 200% 0;
   }
   100% {
-    transform: translateY(1000%);
+    background-position: -200% 0;
   }
 }
 
-@keyframes borderGlow {
+@keyframes surfaceSweep {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+  }
+  45%, 100% {
+    transform: translate3d(420%, 0, 0) skewX(-18deg);
+  }
+}
+
+@keyframes ctaStreak {
+  0% {
+    transform: translate3d(-140%, 0, 0) skewX(-20deg);
+  }
+  55%, 100% {
+    transform: translate3d(440%, 0, 0) skewX(-20deg);
+  }
+}
+
+@keyframes beamHorizontal {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+    opacity: 0;
+  }
+  15%, 85% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(120vw, 0, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes beamVertical {
+  0% {
+    transform: translate3d(0, -100%, 0);
+    opacity: 0;
+  }
+  15%, 85% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(0, 120vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes diagStreakForward {
+  0% {
+    transform: translate3d(-35vw, -35vh, 0) rotate(-32deg);
+    opacity: 0;
+  }
+  20%, 80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(115vw, 95vh, 0) rotate(-32deg);
+    opacity: 0;
+  }
+}
+
+@keyframes diagStreakReverse {
+  0% {
+    transform: translate3d(115vw, -20vh, 0) rotate(32deg);
+    opacity: 0;
+  }
+  20%, 80% {
+    opacity: 0.4;
+  }
+  100% {
+    transform: translate3d(-35vw, 100vh, 0) rotate(32deg);
+    opacity: 0;
+  }
+}
+
+@keyframes emberDrift {
+  0% {
+    transform: translate3d(0, 12vh, 0) scale(0.75);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  82% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate3d(24px, -95vh, 0) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes crimsonSmokeWave {
   0%, 100% {
-    border-color: rgba(16, 185, 129, 0.5);
-    box-shadow: 0 0 20px rgba(16, 185, 129, 0.25);
+    transform: translate3d(-4%, -2%, 0) scale(1);
+    opacity: 0.34;
   }
   50% {
-    border-color: rgba(239, 68, 68, 0.6);
-    box-shadow: 0 0 30px rgba(239, 68, 68, 0.35);
+    transform: translate3d(4%, 3%, 0) scale(1.08);
+    opacity: 0.52;
+  }
+}
+
+@keyframes coreRingSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes coreRingSpinReverse {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes panelEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes whatsappGlowPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 18px rgba(37, 211, 102, 0.45), 0 0 34px rgba(37, 211, 102, 0.22);
+  }
+  50% {
+    transform: scale(1.03);
+    box-shadow: 0 0 26px rgba(37, 211, 102, 0.72), 0 0 48px rgba(37, 211, 102, 0.34);
+  }
+}
+
+@keyframes crownAura {
+  0%, 100% {
+    filter: drop-shadow(0 0 8px rgba(239, 29, 52, 0.65));
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    filter: drop-shadow(0 0 16px rgba(255, 70, 100, 0.95));
+    transform: translate3d(0, -1.5px, 0);
+  }
+}
+
+@keyframes progressEnergy {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(250%, 0, 0);
   }
 }
 
@@ -61,151 +457,138 @@
   animation: floatSlow 8s ease-in-out infinite;
 }
 
-.cyber-glow-pulse {
-  animation: cyberPulse 4s ease-in-out infinite;
+.animate-panel-enter {
+  animation: panelEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.cyber-border-active {
-  animation: borderGlow 6s ease-in-out infinite;
+.animate-whatsapp-glow {
+  animation: whatsappGlowPulse 3s ease-in-out infinite;
 }
 
-.cyber-scanline {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 4px;
-  background: linear-gradient(90deg, transparent, rgba(16, 185, 129, 0.9), rgba(239, 68, 68, 0.9), transparent);
-  box-shadow: 0 0 12px rgba(16, 185, 129, 0.8);
-  opacity: 0.7;
-  animation: scanlineAnim 7s linear infinite;
-  pointer-events: none;
+.animate-crown-aura {
+  animation: crownAura 3.4s ease-in-out infinite;
 }
 
-/* Background Cyber Grid */
-.cyber-grid-bg {
-  background-image: 
-    radial-gradient(circle at 50% 0%, rgba(239, 68, 68, 0.15) 0%, transparent 60%),
-    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-  background-size: 100% 100%, 36px 36px, 36px 36px;
+.animate-ring-spin {
+  animation: coreRingSpin 22s linear infinite;
 }
 
-/* High-tech glass panel */
-.hud-glass {
-  background: rgba(10, 15, 29, 0.75);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+.animate-ring-spin-reverse {
+  animation: coreRingSpinReverse 16s linear infinite;
 }
 
-/* Cyber Beveled Cut-Corner Clip-Paths */
-.clip-cyber-btn {
-  clip-path: polygon(16px 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 16px 100%, 0 50%);
+.animate-smoke-wave {
+  animation: crimsonSmokeWave 12s ease-in-out infinite;
 }
 
-.clip-cyber-card {
-  clip-path: polygon(14px 0, calc(100% - 14px) 0, 100% 14px, 100% calc(100% - 14px), calc(100% - 14px) 100%, 14px 100%, 0 calc(100% - 14px), 0 14px);
+.animate-beam-h {
+  animation: beamHorizontal 7.5s linear infinite;
 }
 
-.clip-cyber-bar {
-  clip-path: polygon(12px 0, calc(100% - 12px) 0, 100% 50%, calc(100% - 12px) 100%, 12px 100%, 0 50%);
+.animate-beam-v {
+  animation: beamVertical 9s linear infinite;
 }
 
-.crimson-metal-card {
-  background: linear-gradient(155deg, rgba(24, 6, 10, 0.94) 0%, rgba(10, 3, 6, 0.96) 55%, rgba(28, 5, 10, 0.94) 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 140, 140, 0.22), inset 0 -1px 0 rgba(239, 68, 68, 0.35), 0 10px 30px rgba(0, 0, 0, 0.75);
+.animate-diag-fwd {
+  animation: diagStreakForward 10s linear infinite;
 }
 
-.crimson-hero-frame {
-  background: linear-gradient(135deg, rgba(14, 4, 7, 0.96) 0%, rgba(7, 2, 4, 0.98) 60%, rgba(28, 4, 8, 0.95) 100%);
-  box-shadow: inset 0 0 25px rgba(239, 68, 68, 0.25), 0 0 28px rgba(220, 38, 38, 0.35);
+.animate-diag-rev {
+  animation: diagStreakReverse 12s linear infinite;
 }
 
-@keyframes spinSlow {
-  from {
-    transform: rotate(0deg);
+.animate-ember {
+  animation: emberDrift linear infinite;
+}
+
+@keyframes bgLiveMotion {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1.03);
   }
-  to {
-    transform: rotate(360deg);
+  50% {
+    transform: translate3d(-0.6%, -0.8%, 0) scale(1.075);
   }
 }
 
-@keyframes spinReverse {
-  from {
-    transform: rotate(360deg);
+@keyframes moonAuraPulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(1);
   }
-  to {
-    transform: rotate(0deg);
+  50% {
+    opacity: 0.72;
+    transform: scale(1.08);
   }
 }
 
-.animate-spin-slow {
-  animation: spinSlow 18s linear infinite;
-}
-
-.animate-spin-reverse {
-  animation: spinReverse 24s linear infinite;
-}
-
-/* Electric Laser Vertical Borders */
-.cyber-laser-edge {
-  box-shadow: 0 0 15px rgba(0, 240, 255, 0.7), inset 0 0 15px rgba(0, 119, 255, 0.5);
-}
-
-.hud-glass-heavy {
-  background: linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(3, 7, 18, 0.96) 100%);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-}
-
-/* Scrollbar */
-::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
-}
-::-webkit-scrollbar-track {
-  background: #030712;
-}
-::-webkit-scrollbar-thumb {
-  background: #1e293b;
-  border-radius: 4px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #10b981;
-}
-
-/* Live Floating Fiery Cyber Embers */
-@keyframes emberRise {
+@keyframes katanaGlintSweep {
   0% {
-    transform: translateY(105vh) translateX(0) scale(0.6);
+    transform: translate3d(0, -110%, 0);
     opacity: 0;
   }
-  15% {
-    opacity: 0.85;
-  }
-  85% {
+  25%, 70% {
     opacity: 0.85;
   }
   100% {
-    transform: translateY(-15vh) translateX(30px) scale(1.15);
+    transform: translate3d(0, 120vh, 0);
     opacity: 0;
   }
 }
 
-.animate-ember-1 {
-  animation: emberRise 8s linear infinite;
+.animate-bg-live {
+  animation: bgLiveMotion 15s ease-in-out infinite;
 }
-.animate-ember-2 {
-  animation: emberRise 11s linear infinite 2s;
+
+.animate-moon-pulse {
+  animation: moonAuraPulse 5.2s ease-in-out infinite;
 }
-.animate-ember-3 {
-  animation: emberRise 7.5s linear infinite 3.5s;
+
+.animate-katana-glint {
+  animation: katanaGlintSweep 6.2s ease-in-out infinite;
 }
-.animate-ember-4 {
-  animation: emberRise 13s linear infinite 1.2s;
+
+.animate-progress-energy {
+  animation: progressEnergy 2.1s linear infinite;
 }
-.animate-ember-5 {
-  animation: emberRise 9.5s linear infinite 5s;
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--sayron-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(239, 29, 52, 0.45);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(239, 29, 52, 0.8);
+}
+
+/* Accessibility: Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  .aurora-glow,
+  .cyber-panel-beam::before,
+  .cyber-sheen-layer::after,
+  .sayron-btn-primary::after,
+  .animate-panel-enter,
+  .animate-whatsapp-glow,
+  .animate-crown-aura,
+  .animate-ring-spin,
+  .animate-ring-spin-reverse,
+  .animate-smoke-wave,
+  .animate-beam-h,
+  .animate-beam-v,
+  .animate-diag-fwd,
+  .animate-diag-rev,
+  .animate-ember,
+  .animate-bg-live,
+  .animate-moon-pulse,
+  .animate-katana-glint,
+  .animate-progress-energy {
+    animation: none !important;
+    transition: none !important;
+  }
 }

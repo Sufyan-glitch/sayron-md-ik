@@ -490,7 +490,7 @@ adminRouter.get('/bot/settings', requireAdminAuth, (_req: Request, res: Response
       prefix: s.prefix,
       botMode: s.botMode || 'public',
       maintenanceMode: Boolean(s.maintenanceMode),
-      ownerNumber: s.ownerNumber !== undefined ? s.ownerNumber : (biz.contactNumbers ?? web.contactPhone ?? '923464267218'),
+      ownerNumber: s.ownerNumber !== undefined ? s.ownerNumber : (biz.contactNumbers ?? web.contactPhone ?? '923136851406'),
       autoRead: Boolean(s.autoRead),
       autoTyping: Boolean(s.autoTyping),
       autoRecording: Boolean(s.autoRecording),

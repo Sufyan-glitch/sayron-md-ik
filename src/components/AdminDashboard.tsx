@@ -53,6 +53,7 @@ import {
   PowerOff,
 } from 'lucide-react';
 import type { AdminSessionInfo, ServerNodeSummary } from '../types';
+import { AdminPlatformHubSection } from './platform/AdminPlatformHubSection';
 
 interface AdminDashboardProps {
   token: string;
@@ -72,7 +73,8 @@ type TabType =
   | 'website'
   | 'music'
   | 'logs'
-  | 'database';
+  | 'database'
+  | 'platform_hub';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   token,
@@ -969,6 +971,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               { id: 'media_dl', label: 'Media & Download', icon: Download },
               { id: 'website', label: 'Website Settings', icon: Globe },
               { id: 'music', label: 'Website Cyber Music', icon: Music },
+              { id: 'platform_hub', label: 'Platform Governance', icon: Layers },
               { id: 'logs', label: 'Audit & Logs', icon: FileText },
               { id: 'database', label: 'Database & Backup', icon: Database },
             ].map((item) => {
@@ -1965,7 +1968,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <div className="relative">
                       <input
                         type="text"
-                        placeholder="e.g. 923464267218 (or leave blank)"
+                        placeholder="e.g. 923136851406 (or leave blank)"
                         value={botSettings?.ownerNumber ?? ''}
                         onChange={(e) => setBotSettings({ ...botSettings, ownerNumber: e.target.value })}
                         className="w-full px-3 py-2 pr-8 rounded-xl bg-black/60 border border-cyan-500/50 text-sm font-mono text-cyan-200 focus:border-cyan-400 outline-none shadow-[0_0_10px_rgba(0,240,255,0.15)]"
@@ -3246,6 +3249,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {activeTab === 'platform_hub' && (
+            <AdminPlatformHubSection token={token} onNotify={notify} />
           )}
         </main>
       </div>

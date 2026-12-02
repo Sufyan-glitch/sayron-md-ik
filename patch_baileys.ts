@@ -737,6 +737,16 @@ export const makeKeyedMutex = () => {
         src = src.replace(oldPairingQueryReturn, newPairingQueryReturn);
         sockChanged = true;
       }
+      const oldTweakedCompDisplay = `                            tag: 'companion_platform_display',
+                            attrs: {},
+                            content: browser[1] === 'Desktop' && !['Windows', 'Mac OS', 'Ubuntu', 'Baileys'].includes(browser[0]) ? browser[0] : \`\${browser[1]} (\${browser[0]})\``;
+      const standardCompDisplay = `                            tag: 'companion_platform_display',
+                            attrs: {},
+                            content: \`\${browser[1]} (\${browser[0]})\``;
+      if (src.includes(oldTweakedCompDisplay)) {
+        src = src.replace(oldTweakedCompDisplay, standardCompDisplay);
+        sockChanged = true;
+      }
       if (sockChanged) {
         fs.writeFileSync(sockPath, src, 'utf-8');
       }
@@ -762,6 +772,14 @@ export const makeKeyedMutex = () => {
         src = src.replace(
           /if\s*\(!isMe\(from\)\s*&&\s*!isMeLid\(from\)\)\s*\{\s*throw new Boom\('receipient present, but msg not from me',\s*\{\s*data:\s*stanza\s*\}\);\s*\}/g,
           ''
+        );
+        changed = true;
+      }
+
+      if (src.includes('const isMeLid = (jid) => areJidsSameUser(jid, meLid);') && !src.includes('__waPnToLidUser')) {
+        src = src.replace(
+          'const isMeLid = (jid) => areJidsSameUser(jid, meLid);',
+          'const isMeLid = (jid) => { if (areJidsSameUser(jid, meLid)) return true; const mu = jid?.split?.(\':\')?.[0]?.split?.(\'@\')?.[0]; const myPn = meId?.split?.(\':\')?.[0]?.split?.(\'@\')?.[0]; const mapped = myPn ? globalThis.__waPnToLidUser?.get(myPn) : undefined; return Boolean(mu && mapped && mu === mapped); };'
         );
         changed = true;
       }
@@ -1328,18 +1346,59 @@ export const makeKeyedMutex = () => {
         }
         return { nodes, shouldIncludeDeviceIdentity };`;
 
-      const existingCreateNodesRegex = /        let shouldIncludeDeviceIdentity = false;\n        const nodes = \[\];\n        const encryptedJids = new Set\(\);\n        for \(const patchedMessageWithJid of patched\) \{[\s\S]*?return \{ nodes, shouldIncludeDeviceIdentity \};/;
+      const existingCreateNodesRegex = /        let shouldIncludeDeviceIdentity = false;\n        const nodes = \[\];[\s\S]*?return \{ nodes, shouldIncludeDeviceIdentity(?:, failedJids)? \};/;
+      const targetCreateNodesBody = `        let shouldIncludeDeviceIdentity = false;
+        const nodes = [];
+        const failedJids = [];
+        const encryptedJids = new Set();
+        let lastEncryptErr = null;
+        for (const patchedMessageWithJid of patched) {
+            const { recipientJid: jid, ...patchedMessage } = patchedMessageWithJid;
+            if (!jid || encryptedJids.has(jid)) {
+                continue;
+            }
+            encryptedJids.add(jid);
+            try {
+                const bytes = encodeWAMessage(patchedMessage);
+                const { type, ciphertext } = await signalRepository.encryptMessage({ jid, data: bytes });
+                if (type === 'pkmsg') {
+                    shouldIncludeDeviceIdentity = true;
+                }
+                const node = {
+                    tag: 'to',
+                    attrs: { jid },
+                    content: [
+                        {
+                            tag: 'enc',
+                            attrs: {
+                                v: '2',
+                                type,
+                                ...(extraAttrs || {})
+                            },
+                            content: ciphertext
+                        }
+                    ]
+                };
+                nodes.push(node);
+            } catch (encErr) {
+                lastEncryptErr = encErr;
+                failedJids.push(jid);
+                logger?.warn?.({ jid, err: encErr?.message || encErr }, 'encrypt failed in createParticipantNodes');
+            }
+        }
+        return { nodes, shouldIncludeDeviceIdentity, failedJids, lastEncryptErr };`;
+
       if (src.includes(oldCreateNodes)) {
-        src = src.replace(oldCreateNodes, newCreateNodes);
+        src = src.replace(oldCreateNodes, targetCreateNodesBody);
         changed = true;
-      } else if (existingCreateNodesRegex.test(src) && !src.includes('skipping unencryptable device in createParticipantNodes')) {
-        src = src.replace(existingCreateNodesRegex, newCreateNodes);
+      } else if (existingCreateNodesRegex.test(src) && !src.includes('failedJids')) {
+        src = src.replace(existingCreateNodesRegex, targetCreateNodesBody);
         changed = true;
       }
 
-      // Replace the participant device loop in relayMessage to strictly deduplicate JIDs and safely handle me.lid & retries
+      // Replace the participant device loop in relayMessage to strictly deduplicate JIDs, recover failed :0 encryptions, and never send meNodes-only DMs
       const deviceLoopRegex =
-        /const \{ user: meUser(?:, device: meDevice)? \} = jidDecode\(meId\);[\s\S]*?(?=\n\s*const \[\{ nodes: meNodes)/;
+        /const \{ user: meUser(?:, device: meDevice)? \} = jidDecode\(meId\);[\s\S]*?(?=\n\s*if \(participants\.length\))/;
       const patchedDeviceLoop = `const { user: meUser, device: meDevice } = jidDecode(meId);
                 let meLidUser = authState.creds?.me?.lid ? jidDecode(authState.creds.me.lid)?.user : globalThis.__waPnToLidUser?.get(meUser);
                 if (meLidUser && meUser) {
@@ -1389,10 +1448,57 @@ export const makeKeyedMutex = () => {
                     }
                     allJids.push(participantJid);
                 }
+                const isTargetOtherUser = !isGroup && !isStatus && !isNewsletter && !participant && user !== meUser && (!meLidUser || user !== meLidUser);
+                if (isTargetOtherUser && otherJids.length === 0) {
+                    const fallbackPeerJid = jidEncode(user, isLid ? 'lid' : 's.whatsapp.net');
+                    otherJids.push(fallbackPeerJid);
+                    allJids.push(fallbackPeerJid);
+                }
                 await assertSessions(allJids, false);
-                globalThis.__waOnRelayPlan?.({ msgId, destinationJid, meJids, otherJids, targetIsLid, domainMatchedLid });`;
+                globalThis.__waOnRelayPlan?.({ msgId, destinationJid, meJids, otherJids, targetIsLid, domainMatchedLid });
+                const [meRes, otherRes] = await Promise.all([
+                    createParticipantNodes(meJids, meMsg, extraAttrs),
+                    createParticipantNodes(otherJids, message, extraAttrs)
+                ]);
+                let meNodes = meRes.nodes;
+                let otherNodes = otherRes.nodes;
+                let s1 = meRes.shouldIncludeDeviceIdentity;
+                let s2 = otherRes.shouldIncludeDeviceIdentity;
+                if (otherRes.failedJids?.length) {
+                    try {
+                        await assertSessions(otherRes.failedJids, true);
+                        const retryOtherRes = await createParticipantNodes(otherRes.failedJids, message, extraAttrs);
+                        if (retryOtherRes.nodes?.length) {
+                            otherNodes.push(...retryOtherRes.nodes);
+                            s2 = s2 || retryOtherRes.shouldIncludeDeviceIdentity;
+                        }
+                        globalThis.__waOnEncryptFail?.({ msgId, destinationJid, failedJids: otherRes.failedJids, recovered: retryOtherRes.nodes?.length || 0 });
+                    } catch (retryErr) {
+                        globalThis.__waOnEncryptFail?.({ msgId, destinationJid, failedJids: otherRes.failedJids, err: retryErr?.message || String(retryErr) });
+                    }
+                }
+                if (meRes.failedJids?.length) {
+                    try {
+                        await assertSessions(meRes.failedJids, true);
+                        const retryMeRes = await createParticipantNodes(meRes.failedJids, meMsg, extraAttrs);
+                        if (retryMeRes.nodes?.length) {
+                            meNodes.push(...retryMeRes.nodes);
+                            s1 = s1 || retryMeRes.shouldIncludeDeviceIdentity;
+                        }
+                    } catch {}
+                }
+                if (isTargetOtherUser && otherNodes.length === 0 && otherRes.lastEncryptErr) {
+                    throw otherRes.lastEncryptErr;
+                }
+                if (participant && meNodes.length === 0 && otherNodes.length === 0 && (meRes.lastEncryptErr || otherRes.lastEncryptErr)) {
+                    throw otherRes.lastEncryptErr || meRes.lastEncryptErr;
+                }
+                participants.push(...meNodes);
+                participants.push(...otherNodes);
+                shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || s1 || s2;
+            }`;
 
-      if (deviceLoopRegex.test(src) && (!src.includes('__waOnRelayPlan') || src.includes('isSelfChat') || !src.includes('participantIsLid') || !src.includes('devServer') || src.includes('isMeUsesPn') || !src.includes('domainMatchedLid'))) {
+      if (deviceLoopRegex.test(src) && (!src.includes('__waOnEncryptFail') || !src.includes('isTargetOtherUser'))) {
         src = src.replace(deviceLoopRegex, patchedDeviceLoop);
         changed = true;
       }
@@ -1658,6 +1764,27 @@ export const makeKeyedMutex = () => {
         changed = true;
       }
 
+      // Peer stanzas (PDO View-Once recovery, history requests) must NOT wrap protocolMessage inside deviceSentMessage
+      const oldMeNodesCreate = `                const [meRes, otherRes] = await Promise.all([
+                    createParticipantNodes(meJids, meMsg, extraAttrs),
+                    createParticipantNodes(otherJids, message, extraAttrs)
+                ]);`;
+      const newMeNodesCreate = `                const isPeerCat = additionalAttributes?.['category'] === 'peer';
+                const [meRes, otherRes] = await Promise.all([
+                    createParticipantNodes(meJids, isPeerCat ? message : meMsg, extraAttrs),
+                    createParticipantNodes(otherJids, message, extraAttrs)
+                ]);`;
+      if (src.includes(oldMeNodesCreate)) {
+        src = src.replace(oldMeNodesCreate, newMeNodesCreate);
+        changed = true;
+      }
+      const oldMeRetryNodes = `const retryMeRes = await createParticipantNodes(meRes.failedJids, meMsg, extraAttrs);`;
+      const newMeRetryNodes = `const retryMeRes = await createParticipantNodes(meRes.failedJids, isPeerCat ? message : meMsg, extraAttrs);`;
+      if (src.includes(oldMeRetryNodes)) {
+        src = src.replace(oldMeRetryNodes, newMeRetryNodes);
+        changed = true;
+      }
+
       // Attach stored trusted-contact privacy token (<tctoken>) on 1:1 DM stanzas to prevent server ack 463 errors
       const oldSendNodeCall = `            logger.debug({ msgId }, \`sending message to \${participants.length} devices\`);
             await sendNode(stanza);`;
@@ -1725,6 +1852,52 @@ export const makeKeyedMutex = () => {
     const waUploadToServer`;
       if (src.includes(oldGetPrivacyReturn) && !src.includes('authState.keys.set({ tctoken: writes })')) {
         src = src.replace(oldGetPrivacyReturn, newGetPrivacyReturn);
+        changed = true;
+      }
+
+      const oldSendPdoFn = `    const sendPeerDataOperationMessage = async (pdoMessage) => {
+        //TODO: for later, abstract the logic to send a Peer Message instead of just PDO - useful for App State Key Resync with phone
+        if (!authState.creds.me?.id) {
+            throw new Boom('Not authenticated');
+        }
+        const protocolMessage = {
+            protocolMessage: {
+                peerDataOperationRequestMessage: pdoMessage,
+                type: proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_MESSAGE
+            }
+        };
+        const meJid = jidNormalizedUser(authState.creds.me.id);
+        const msgId = await relayMessage(meJid, protocolMessage, {
+            additionalAttributes: {
+                category: 'peer',
+                push_priority: 'high_force'
+            }
+        });
+        return msgId;
+    };`;
+      const newSendPdoFn = `    const sendPeerDataOperationMessage = async (pdoMessage, targetJid) => {
+        //TODO: for later, abstract the logic to send a Peer Message instead of just PDO - useful for App State Key Resync with phone
+        if (!authState.creds.me?.id) {
+            throw new Boom('Not authenticated');
+        }
+        const protocolMessage = {
+            protocolMessage: {
+                peerDataOperationRequestMessage: pdoMessage,
+                type: proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_MESSAGE
+            }
+        };
+        const meJid = jidNormalizedUser(targetJid || authState.creds.me.id);
+        const msgId = await relayMessage(meJid, protocolMessage, {
+            additionalAttributes: {
+                category: 'peer',
+                push_priority: 'high_force'
+            }
+        });
+        globalThis.__waOnPdoSent?.({ msgId, meJid, pdoType: pdoMessage?.peerDataOperationRequestType });
+        return msgId;
+    };`;
+      if (src.includes(oldSendPdoFn) && !src.includes('__waOnPdoSent')) {
+        src = src.replace(oldSendPdoFn, newSendPdoFn);
         changed = true;
       }
 
@@ -1835,12 +2008,38 @@ export const makeKeyedMutex = () => {
         changed = true;
       }
 
-      if (src.includes('response = await requestPlaceholderResend(key);')) {
-        src = src.replace(
-          'response = await requestPlaceholderResend(key);',
-          'void requestPlaceholderResend(key).catch(() => {}); response = undefined;'
-        );
-        changed = true;
+      const oldUnavailPdoV1 = 'response = await requestPlaceholderResend(key);';
+      const oldUnavailPdoV2 = 'void requestPlaceholderResend(key).catch(() => {}); response = undefined;';
+      const newUnavailPdo = `const unavailNode = getBinaryNodeChild(node, 'unavailable');
+            const isVoUnavail = unavailNode?.attrs?.type === 'view_once';
+            void requestPlaceholderResend(key, isVoUnavail).catch(() => {});
+            if (authState.creds?.me?.lid) {
+                setTimeout(() => {
+                    void requestPlaceholderResend(key, true, authState.creds.me.lid).catch(() => {});
+                }, 650);
+            }
+            if (isVoUnavail && key?.remoteJid?.endsWith('@g.us') && key?.participant) {
+                const pUser = String(key.participant).split(':')[0].split('@')[0];
+                const altP = (key.participantPn && !areJidsSameUser(key.participantPn, key.participant))
+                    ? key.participantPn
+                    : (pUser && (globalThis.__waLidToPnUser?.get(pUser) || globalThis.__waPnToLidUser?.get(pUser)))
+                    ? \`\${globalThis.__waLidToPnUser?.get(pUser) || globalThis.__waPnToLidUser?.get(pUser)}@\${String(key.participant).endsWith('@lid') ? 's.whatsapp.net' : 'lid'}\`
+                    : undefined;
+                if (altP) {
+                    setTimeout(() => {
+                        void requestPlaceholderResend({ ...key, participant: altP }, true).catch(() => {});
+                    }, 1150);
+                }
+            }
+            response = undefined;`;
+      if (!src.includes('const isVoUnavail = unavailNode')) {
+        if (src.includes(oldUnavailPdoV1)) {
+          src = src.replace(oldUnavailPdoV1, newUnavailPdo);
+          changed = true;
+        } else if (src.includes(oldUnavailPdoV2)) {
+          src = src.replace(oldUnavailPdoV2, newUnavailPdo);
+          changed = true;
+        }
       }
       // Never block sendRetryRequest for 5s awaiting requestPlaceholderResend — send retry receipt immediately!
       const oldSendRetryPlaceholder = `        if (retryCount === 1) {
@@ -2037,6 +2236,16 @@ ${retryAssertLogic}`;
         changed = true;
       }
 
+      const peerRcptAnchor = `                    if (attrs.type === 'retry') {`;
+      const newPeerRcptAnchor = `                    if (attrs.type === 'peer_msg') {
+                        globalThis.__waOnRetryReceipt?.({ phase: 'peer_rcpt', type: attrs.type, from: attrs.from, recipient: attrs.recipient, ids });
+                    }
+                    if (attrs.type === 'retry') {`;
+      if (src.includes(peerRcptAnchor) && !src.includes("phase: 'peer_rcpt'")) {
+        src = src.replace(peerRcptAnchor, newPeerRcptAnchor);
+        changed = true;
+      }
+
       const oldLinkRegCase = `            case 'link_code_companion_reg':
                 const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');`;
       const newLinkRegCase = `            case 'link_code_companion_reg':
@@ -2044,6 +2253,56 @@ ${retryAssertLogic}`;
                 const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg');`;
       if (src.includes(oldLinkRegCase) && !src.includes('companion_reg_recv')) {
         src = src.replace(oldLinkRegCase, newLinkRegCase);
+        changed = true;
+      }
+
+      if (src.includes('await delay(5000);') && src.includes('requestPlaceholderResend')) {
+        src = src.replace('await delay(5000);', 'await delay(750);');
+        changed = true;
+      }
+
+      // Allow .vv to force immediate PDO resend, sanitize messageKey, and optionally target me.lid
+      const fullNewReqPdoFn = `    const requestPlaceholderResend = async (messageKey, force = false, targetJid) => {
+        if (!authState.creds.me?.id) {
+            throw new Boom('Not authenticated');
+        }
+        if (!force && placeholderResendCache.get(messageKey?.id)) {
+            logger.debug({ messageKey }, 'already requested resend');
+            return;
+        }
+        placeholderResendCache.set(messageKey?.id, true);
+        if (!force) {
+            await delay(750);
+        }
+        if (!placeholderResendCache.get(messageKey?.id)) {
+            logger.debug({ messageKey }, 'message received while resend requested');
+            return 'RESOLVED';
+        }
+        const cleanKey = {
+            remoteJid: messageKey?.remoteJid,
+            fromMe: Boolean(messageKey?.fromMe),
+            id: messageKey?.id,
+            ...(messageKey?.participant ? { participant: messageKey.participant } : {})
+        };
+        const pdoMessage = {
+            placeholderMessageResendRequest: [
+                {
+                    messageKey: cleanKey
+                }
+            ],
+            peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.PLACEHOLDER_MESSAGE_RESEND
+        };
+        setTimeout(() => {
+            if (placeholderResendCache.get(messageKey?.id)) {
+                logger.debug({ messageKey }, 'PDO message without response after 15 seconds. Phone possibly offline');
+                placeholderResendCache.del(messageKey?.id);
+            }
+        }, 15000);
+        return sendPeerDataOperationMessage(pdoMessage, targetJid);
+    };`;
+      const origReqPdoRegex = /    const requestPlaceholderResend = async \(messageKey(?:, force = false)?\) => \{[\s\S]*?return sendPeerDataOperationMessage\(pdoMessage\);\n    \};/;
+      if (origReqPdoRegex.test(src) && !src.includes('sendPeerDataOperationMessage(pdoMessage, targetJid)')) {
+        src = src.replace(origReqPdoRegex, fullNewReqPdoFn);
         changed = true;
       }
 
@@ -2059,6 +2318,59 @@ ${retryAssertLogic}`;
 
       if (changed) {
         fs.writeFileSync(msgRecvPath, src, 'utf-8');
+      }
+    }
+
+    // 5. Patch Utils/process-message.js: Speed up PDO placeholder resend upsert (50ms instead of 500ms) & notify global cache immediately
+    const procMsgPath = path.join(baileysRoot, 'Utils', 'process-message.js');
+    if (fs.existsSync(procMsgPath)) {
+      let src = fs.readFileSync(procMsgPath, 'utf-8');
+      let changed = false;
+      const oldPdoRespAnchor = `            case proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE:
+                const response = protocolMsg.peerDataOperationRequestResponseMessage;
+                if (response) {
+                    placeholderResendCache?.del(response.stanzaId);`;
+      const newPdoRespAnchor = `            case proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE:
+                const response = protocolMsg.peerDataOperationRequestResponseMessage;
+                if (response) {
+                    placeholderResendCache?.del(response.stanzaId);
+                    globalThis.__waOnPdoResponse?.({
+                        stanzaId: response.stanzaId,
+                        pdoType: response.peerDataOperationRequestType,
+                        resultsCount: response.peerDataOperationResult?.length || 0,
+                        statuses: (response.peerDataOperationResult || []).map(r => ({
+                            mediaResult: r?.mediaUploadResult,
+                            hasResend: Boolean(r?.placeholderMessageResendResponse?.webMessageInfoBytes?.length)
+                        }))
+                    });`;
+      if (src.includes(oldPdoRespAnchor) && !src.includes('__waOnPdoResponse')) {
+        src = src.replace(oldPdoRespAnchor, newPdoRespAnchor);
+        changed = true;
+      }
+      const oldPdoEmit = `                            const webMessageInfo = proto.WebMessageInfo.decode(retryResponse.webMessageInfoBytes);
+                            // wait till another upsert event is available, don't want it to be part of the PDO response message
+                            setTimeout(() => {
+                                ev.emit('messages.upsert', {
+                                    messages: [webMessageInfo],
+                                    type: 'notify',
+                                    requestId: response.stanzaId
+                                });
+                            }, 500);`;
+      const newPdoEmit = `                            const webMessageInfo = proto.WebMessageInfo.decode(retryResponse.webMessageInfoBytes);
+                            globalThis.__waOnPdoMessage?.(webMessageInfo, response.stanzaId);
+                            setTimeout(() => {
+                                ev.emit('messages.upsert', {
+                                    messages: [webMessageInfo],
+                                    type: 'notify',
+                                    requestId: response.stanzaId
+                                });
+                            }, 40);`;
+      if (src.includes(oldPdoEmit)) {
+        src = src.replace(oldPdoEmit, newPdoEmit);
+        changed = true;
+      }
+      if (changed) {
+        fs.writeFileSync(procMsgPath, src, 'utf-8');
       }
     }
   } catch (err) {
